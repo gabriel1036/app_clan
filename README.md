@@ -1,0 +1,107 @@
+# App Clan
+
+Gom các app đang dùng trên Mac thành một nhóm. Danh sách app nằm liền mép trái
+cửa sổ app đang mở, trông như một cửa sổ; bấm icon nào thì app đó hiện ra, các app còn lại trong nhóm được ẩn đi.
+
+Đây là bản thử nghiệm. App Clan không liên kết với bất kỳ app nào được thêm vào nhóm.
+
+## Tải về
+
+Tải file `.dmg` ở trang [Releases](https://github.com/gabriel1036/app_clan/releases/latest), mở ra rồi kéo App Clan vào Applications.
+Cần macOS 14 trở lên; chạy trên cả Mac chip Apple và Intel (bản Intel chưa được thử trên máy Intel thật).
+
+App chưa được Apple xác thực (notarize), nên lần đầu mở macOS sẽ chặn. Đóng thông báo đó, vào
+System Settings → Privacy & Security, kéo xuống phần Security rồi bấm **Open Anyway** cho App Clan.
+Sau đó cấp quyền điều khiển app như mô tả ở mục dưới.
+
+## Tự build
+
+Cần macOS 14 trở lên và Xcode.
+
+    ./scripts/build.sh
+    open "build/App Clan.app"
+
+Nếu App Clan đang chạy, `build.sh` tự tắt app và mở lại bản mới sau khi build xong.
+
+App Clan cần được phép điều khiển app trong nhóm để xếp cửa sổ. Quyền nằm ở System Settings → Privacy & Security:
+
+- **macOS 27.3 trở lên:** mục **System & App Protection Override** (không phải mục Accessibility, vốn chỉ dành cho
+  app trợ năng). Bấm **Choose Apps** và chỉ chọn các app trong nhóm. Muốn có số chưa đọc thì chọn thêm Dock.
+- **macOS cũ hơn:** mục **Accessibility**; quyền này áp dụng cho mọi app.
+
+Bản build chỉ ký ad-hoc, nên sau mỗi lần build lại có thể phải cấp lại quyền.
+
+## Dùng
+
+- **Thêm app:** kéo app từ Finder vào thanh, hoặc bấm **+**.
+- **Chuyển app:** bấm icon, hoặc ⌃⌥1…⌃⌥9.
+- **Di chuyển cả nhóm:** kéo chỗ trống bất kỳ trên danh sách, hoặc kéo chính cửa sổ app.
+- **Phóng to:** double click vào header của app đang hiện. App phóng tới sát danh sách; danh sách luôn ở bên trái.
+- **Đặt tên:** bấm chuột phải vào icon → **Đổi tên…** Tên hiện dưới icon; để trống thì dùng lại tên tự động.
+- **Sắp xếp, bỏ khỏi nhóm, thoát app:** bấm chuột phải vào icon.
+
+### Nhiều cửa sổ của một app
+
+Mỗi icon ứng với một cửa sổ. App mở nhiều cửa sổ (như VS Code, Chrome) có thể có nhiều icon trong cùng nhóm.
+
+- **Thêm cửa sổ:** mở sẵn cửa sổ đó trong app, rồi bấm **+** → **Cửa sổ khác của app trong nhóm**, hoặc bấm chuột phải
+  vào icon của app → **Thêm cửa sổ khác**.
+- Dưới các icon trùng nhau có tên ngắn lấy từ tiêu đề cửa sổ (hoặc tên bạn đặt); để chuột lên icon để xem đủ.
+- Các cửa sổ của cùng một app xếp chồng đúng một khung, cái được chọn nằm trên.
+- Icon mờ là cửa sổ đã đóng. Mở lại cửa sổ đó thì icon tự nhận lại theo tiêu đề.
+
+### Mission Control (thử nghiệm)
+
+Khi mở Mission Control, cạnh ảnh thu nhỏ của nhóm có dải icon các app trong nhóm. Bấm icon thì Mission Control đóng lại
+và app đó hiện ra. Chỉ đọc vị trí cửa sổ, không cần thêm quyền; mã nằm trong `Sources/AppClan/MissionStrip.swift`.
+
+### Khi chưa có app nào hiện
+
+Khung trống là một cửa sổ bình thường của App Clan: có trong Mission Control và Stage Manager, chuyển tới được bằng
+⌘\`, và bấm vào chỗ trống thì App Clan thành app đang dùng. Khi có app hiện ra, cửa sổ app đó lại đại diện cho nhóm.
+Lướt sang Desktop mà nhóm trống đang ở trên cùng thì App Clan thành app đang dùng, nhóm không bị app khác che.
+Nhóm trống vừa được kéo sang Desktop khác cũng được đưa lên trên ở lần đầu bạn lướt tới đó.
+
+### Nhiều nhóm cùng lúc
+
+Mỗi nhóm có cửa sổ riêng, mở được nhiều nhóm một lúc.
+
+- **Mở nhóm mới:** bấm **+** → **Cửa sổ nhóm mới**, hoặc bấm chuột phải vào icon App Clan trên Dock.
+- **Đóng cửa sổ:** bấm **+** → **Đóng cửa sổ nhóm này**. App trong nhóm được hiện lại, danh sách vẫn được giữ; mở lại từ
+  menu **+** hoặc Dock. Nhóm trống thì bị xoá luôn khi đóng.
+- **Xoá hẳn nhóm:** bấm **+** → **Xoá nhóm này…**
+- ⌃⌥1…⌃⌥9 áp dụng cho nhóm dùng gần nhất.
+- Mỗi app, cùng mọi cửa sổ của nó, chỉ thuộc một nhóm. Thêm app đang ở nhóm khác thì app chuyển sang nhóm này.
+
+Khi thoát App Clan, mọi app trong nhóm được hiện lại. Nếu App Clan bị crash hoặc bị tắt đột ngột, các app nó đã ẩn được
+hiện lại ở lần mở kế tiếp; app do bạn tự ẩn thì giữ nguyên.
+
+## Quyền riêng tư
+
+Từ macOS 27.3, App Clan chỉ xin quyền với từng app trong nhóm. Nó dùng Accessibility API cho hai việc: đọc và đặt vị trí, kích thước, trạng thái
+cửa sổ của app trong nhóm; đọc tiêu đề cửa sổ và số badge trên Dock. Khi một app có nhiều icon, tiêu đề các cửa sổ đó được lưu
+trong file cấu hình để nhận lại đúng cửa sổ lần sau. App không đọc nội dung cửa sổ, không chụp màn hình và không
+kết nối mạng. Mọi lời gọi Accessibility nằm trong `Sources/AppClan/AX.swift` và `Clan.swift`.
+
+Cấu hình lưu ở `~/Library/Application Support/AppClan/`, mỗi nhóm một file: `clan.json`, `clan-2.json`…
+Khi có app đang bị ẩn, `hidden.json` ghi lại các app đó để hiện lại sau crash.
+
+## Giới hạn
+
+- macOS không cho nhúng cửa sổ của app khác, nên cửa sổ app chỉ được xếp liền với danh sách.
+- macOS ẩn và hiện cả app chứ không từng cửa sổ, nên một app không thể nằm trong hai nhóm.
+- Cửa sổ chưa có icon thì không được xếp, nhưng vẫn bị ẩn theo app; App Clan báo khi bạn thêm app có cửa sổ như vậy. Cửa sổ ở Desktop khác có thể chưa hiện trong danh sách để thêm.
+- Sau khi app khởi động lại, cửa sổ được nhận lại theo tiêu đề; tiêu đề đã đổi hẳn thì có thể nhận nhầm. App đang full screen thì chỉ được chuyển tới, không xếp lại.
+- App đang mở ở Desktop khác được đưa về Desktop đang xem nếu máy có từ hai màn hình (và bật “Displays have separate
+  Spaces”). Máy chỉ có một màn hình thì macOS chuyển sang Desktop của app, danh sách đi theo.
+- App không giãn được theo khung (như Calculator) giữ cỡ riêng và danh sách co theo; cỡ của nhóm chỉ đổi khi bạn tự
+  kéo cạnh cửa sổ hoặc phóng to nó.
+- App có kích thước tối thiểu lớn có thể không vừa đúng khung của nhóm.
+
+## Phát triển
+
+    swift test
+    ./scripts/package.sh   # đóng gói bản tải về vào build/release/
+    swift scripts/make-icon.swift   # vẽ lại icon app vào Resources/AppIcon.icns
+    "build/App Clan.app/Contents/MacOS/AppClan" --snapshot /tmp/bar   # vẽ mô phỏng giao diện sáng và tối ra PNG
+    log show --last 5m --predicate 'subsystem == "dev.appclan.mac"'   # thời gian chuyển app

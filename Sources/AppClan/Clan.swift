@@ -1,0 +1,930 @@
+import AppClanCore
+import AppKit
+import os
+
+/// Keeps the group together: one member visible beside the bar, the others hidden.
+/// All state lives on the main thread; Accessibility calls run on `queue` because they can block.
+///
+/// Every member stands for one window. Windows of the same app lie on top of each other in the
+/// member's place, the chosen one in front, because macOS can only hide the app as a whole.
+final class Clan: ObservableObject {
+    /// A window of a member app that has no icon yet.
+    struct FreeWindow: Identifiable, Equatable {
+        let id: Int
+        let window: AXUIElement
+        let bundleID: String, app: String, title: String
+        var label: String { title.isEmpty ? "Cửa sổ không tên" : title }
+    }
+
+    @Published private(set) var state: ClanState
+    @Published private(set) var activeID: String?
+    @Published private(set) var runningIDs: Set<String> = []
+    @Published private(set) var badges: [String: String] = [:]
+    /// Members macOS does not let us control yet.
+    @Published private(set) var lockedIDs: Set<String> = []
+    @Published private(set) var canReadDock = false
+    @Published private(set) var freeWindows: [FreeWindow] = []
+
+    /// Lays the shell around a member window (Accessibility coordinates). `occupied` is false
+    /// while the place is empty.
+    var placeShell: ((_ window: CGRect, _ occupied: Bool, _ animated: Bool) -> Void)?
+    /// Covers the member's place while the member behind it is exchanged; nil uncovers it.
+    var cover: ((_ member: Member?) -> Void)?
+    /// Orders the shell's panels around the given window, or to the front when nil.
+    var stackShell: ((_ window: CGWindowID?) -> Void)?
+    /// Keeps the list above the member window whatever is clicked, or lets it go back among the
+    /// normal windows, next to the given one.
+    var raiseShell: ((_ on: Bool, _ window: CGWindowID?) -> Void)?
+    /// Makes the empty shell the window in use.
+    var focusShell: (() -> Void)?
+    var shellIsStacked: ((_ window: CGWindowID, _ order: [CGWindowID]) -> Bool)?
+    /// Explains and asks for the Accessibility permission.
+    var needTrust: ((Member) -> Void)?
+    /// The member's window was closed while its app goes on with other windows.
+    var windowClosed: ((Member) -> Void)?
+    /// Apps just added have windows without an icon, which will be hidden along with the app.
+    var windowsOutside: ((_ apps: [Member], _ windows: [FreeWindow]) -> Void)?
+    /// The user did something with this group.
+    var used: (() -> Void)?
+    /// Takes an app out of any other group before it joins this one.
+    var claim: ((_ id: String) -> Void)?
+
+    let store: ClanStore
+    private let hidden: HiddenApps
+    private let queue = DispatchQueue(label: "appclan.ax", qos: .userInteractive)
+    private let log = Logger(subsystem: "dev.appclan.mac", category: "clan")
+    /// Looks through the windows of all member apps, apart from `queue` so that a slow app does
+    /// not hold up switching.
+    private let scanQueue = DispatchQueue(label: "appclan.scan", qos: .utility)
+    private var scanning = false
+    /// Which window each member stands for, as far as known.
+    private var bound: [String: AXUIElement] = [:]
+    /// Members whose window is closed although their app is running.
+    private var closedIDs: Set<String> = []
+    /// The window an icon will show that was not used yet.
+    private var expected: [String: AXUIElement] = [:]
+    /// Apps just added, and until when to look for windows of theirs without an icon: an app that
+    /// is starting may open its windows one after the other.
+    private var newApps: [String: Date] = [:]
+    /// Last member shown of each app, and the active app's main window when last read.
+    private var lastShown: [String: String] = [:]
+    private var lastMain: AXUIElement?
+    private var window: AXUIElement?
+    private var windowFrame = CGRect.zero
+    /// The active member's window was found and put in place (it may have been closed since).
+    private var attached = false
+    /// Size of the member window when it last came to rest, and whether the user resized it since.
+    private var restingSize = CGSize.zero
+    private var userResized = false
+    private var reading = false, readAgain = false, recheckPlanned = false
+    private var observer: WindowObserver?
+    private var generation = 0
+    /// Window notifications before this time were caused by us.
+    private var ignoreUntil = Date.distantPast
+    private var pendingOrigin: CGPoint?
+    private var settle: DispatchWorkItem?
+    private var timer: Timer?
+    private var tokens: [NSObjectProtocol] = []
+    private var clicks: Any?
+    /// Until then, changes of the window belong to a double click on its header.
+    private var zoomingUntil = Date.distantPast
+    private var levelCheckPlanned = false
+    private var canSave = true
+
+    /// `frame`: where a new group goes; a saved group knows its place.
+    init(store: ClanStore, hidden: HiddenApps, frame: CGRect? = nil) {
+        self.store = store
+        self.hidden = hidden
+        do { state = try store.load() ?? ClanState() } catch {
+            state = ClanState()
+            canSave = false // never overwrite a file we could not read
+            log.error("cannot read saved group: \(error.localizedDescription, privacy: .public)")
+        }
+        if state.frame == nil { state.frame = frame }
+    }
+
+    func start() {
+        let nc = NSWorkspace.shared.notificationCenter
+        tokens.append(nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            guard let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            self?.activated(app)
+            self?.updateLevel()
+        })
+        // Ahead of the activation, which is reported only after the window came to the front.
+        clicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] in self?.clicked($0) }
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            tokens.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.refreshRunning() })
+        }
+        // The member may have come into view on a desktop where the shell is not.
+        tokens.append(nc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.restack()
+            // The list may still be raised from last time although another app is in front here now.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.updateLevel() }
+        })
+        refreshRunning()
+        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.poll() }
+        poll()
+    }
+
+    /// The group's window closes: let go of the apps. `start` takes them up again.
+    func stop() {
+        tokens.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
+        tokens = []
+        clicks.map(NSEvent.removeMonitor)
+        clicks = nil
+        timer?.invalidate()
+        timer = nil
+        deactivate()
+        showAll()
+    }
+
+    func setClosed(_ closed: Bool) {
+        guard state.isClosed != closed else { return }
+        state.isClosed = closed
+        save()
+    }
+
+    func deleteSaved() {
+        guard canSave else { return } // a file we could not read is the user's to deal with
+        canSave = false
+        do { try store.delete() } catch {
+            log.error("cannot delete group: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Where the member windows go, on whichever screen the group was last on.
+    var targetFrame: CGRect {
+        let saved = state.frame
+        let screen = Self.screen(containing: saved)
+        return saved.map { Layout.fit($0, in: screen) } ?? Layout.initialWindow(in: screen)
+    }
+
+    // MARK: Membership
+
+    func add(url: URL) {
+        guard url.pathExtension == "app", let b = Bundle(url: url), let id = b.bundleIdentifier,
+              id != Bundle.main.bundleIdentifier else { return NSSound.beep() }
+        if let own = state.members(of: id).first {
+            // Adding an app again means one more of its windows.
+            if let w = freeWindows.first(where: { $0.bundleID == id }) { add(window: w) } else { select(own.id) }
+            return
+        }
+        claim?(id)
+        let name = FileManager.default.displayName(atPath: url.path)
+        if state.add(Member(bundleID: id, name: name.replacingOccurrences(of: ".app", with: ""),
+                            path: url.standardizedFileURL.path)) {
+            newApps[id] = .distantFuture
+            save()
+        }
+        refreshRunning()
+        select(id)
+    }
+
+    /// Gives a further window of a member app its own icon.
+    func add(window w: FreeWindow) {
+        guard let first = state.members(of: w.bundleID).first, !bound.values.contains(w.window) else { return }
+        let m = Member(bundleID: w.bundleID, name: first.name, path: first.path, key: UUID().uuidString, title: w.title)
+        state.add(m)
+        if bound[first.id] == nil, let e = expected[first.id], e != w.window { bind(first.id, to: e) }
+        bind(m.id, to: w.window)
+        freeWindows.removeAll { $0.window == w.window }
+        // Next to the app's other icons.
+        if let last = state.members.dropLast().lastIndex(where: { $0.bundleID == w.bundleID }) {
+            state.move(m.id, by: last + 1 - (state.members.count - 1))
+        }
+        save()
+        refreshRunning()
+        select(m.id)
+    }
+
+    func remove(_ id: String) {
+        guard let m = member(id) else { return }
+        let app = app(id)
+        state.remove(id)
+        bound[id] = nil
+        save()
+        let sibling = state.members(of: m.bundleID).first { bound[$0.id] != nil }
+        if state.members(of: m.bundleID).isEmpty { app.map(unhide) }
+        guard activeID == id else { return refreshWindows() }
+        if let sibling { return select(sibling.id) }
+        deactivate(); cover?(nil); placeShell?(targetFrame, false, false)
+    }
+
+    func removeApp(_ bundleID: String) {
+        // The active one last, so that no other window of the app is shown in between.
+        let ids = state.members(of: bundleID).map(\.id)
+        (ids.filter { $0 != activeID } + ids.filter { $0 == activeID }).forEach(remove)
+    }
+
+    private func member(_ id: String) -> Member? { state.members.first { $0.id == id } }
+
+    /// The other icons of the same app.
+    private func siblings(of m: Member) -> [Member] { state.members(of: m.bundleID).filter { $0.id != m.id } }
+
+    func rename(_ id: String, to name: String) { state.rename(id, to: name); save() }
+
+    /// The name under an icon: the user's own, or what tells the icons of one app apart. nil when
+    /// the icon alone is clear enough.
+    func caption(_ m: Member) -> String? {
+        if let name = m.customName { return name }
+        guard !siblings(of: m).isEmpty else { return nil }
+        let t = WindowTitle.short(m.title ?? "", app: m.name)
+        return t.isEmpty ? m.name : t
+    }
+
+    var lockedApps: [String] { Set(state.members.filter { lockedIDs.contains($0.id) }.map(\.bundleID)).sorted() }
+
+    func move(_ id: String, by offset: Int) { state.move(id, by: offset); save() }
+
+    // MARK: Switching
+
+    func select(index: Int) {
+        if state.members.indices.contains(index) { select(state.members[index].id) }
+    }
+
+    /// `covered`: hide the exchange behind a short transition. Not used when macOS already
+    /// brought the app to the front (Dock, ⌘Tab).
+    func select(_ id: String, covered: Bool = true) {
+        guard let member = state.members.first(where: { $0.id == id }) else { return }
+        used?()
+        let changes = activeID != id || !attached
+        // Another window of the app already on show just comes to the front.
+        let sameApp = attached && activeID.flatMap(self.member)?.bundleID == member.bundleID
+        deactivate()
+        activeID = id
+        // Without the permission the app would open wherever it likes, detached from the bar.
+        // Once it is granted, `poll` selects this member again.
+        guard AX.canControl([member.bundleID]) else { cover?(nil); refreshAccess(); needTrust?(member); return }
+        let started = Date(), gen = generation, target = targetFrame
+        guard let app = app(id), !app.isTerminated else {
+            // No cover: a launching app may first show a login or update window.
+            cover?(nil)
+            placeShell?(target, false, true)
+            stackShell?(nil)
+            open(member)
+            return attach(member, gen, target, started, tries: 60, reopened: true)
+        }
+        let show = {
+            self.raiseShell?(true, nil) // before the window appears, or its shadow falls on the list
+            self.unhide(app)
+            self.attach(member, gen, target, started, tries: 60, reopened: false)
+        }
+        guard covered, changes, !sameApp, let cover else { return show() }
+        cover(member)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Shell.coverDelay) {
+            if gen == self.generation { show() }
+        }
+    }
+
+    /// Brings the shown member to the front without moving or exchanging anything. The shell never
+    /// becomes active itself around a member, so pressing an empty spot of it has to do this.
+    /// `activated` then restacks the shell. Without a member the shell is the window to focus.
+    func focusMember() {
+        used?()
+        if window == nil { focusShell?() }
+        guard let w = window, let id = activeID, let app = app(id),
+              NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier else { return }
+        let pid = app.processIdentifier
+        raiseShell?(true, nil)
+        queue.async {
+            AXUIElementPerformAction(w, kAXRaiseAction as CFString)
+            AX.set(AX.app(pid), kAXFrontmostAttribute, kCFBooleanTrue)
+        }
+    }
+
+    /// Finds the member's window (it may still be launching), puts it in place and shows it.
+    private func attach(_ member: Member, _ gen: Int, _ target: CGRect, _ started: Date, tries: Int, reopened: Bool) {
+        guard gen == generation else { return }
+        guard tries > 0 else {
+            log.notice("no window found for \(member.bundleID, privacy: .public)")
+            raiseShell?(false, nil)
+            return
+        }
+        let retry = { (reopened: Bool) in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                self.attach(member, gen, target, started, tries: tries - 1, reopened: reopened)
+            }
+        }
+        guard let app = app(member.id) else { return retry(reopened) }
+        let pid = app.processIdentifier
+        let others = siblings(of: member), several = !others.isEmpty
+        let own = bound[member.id], title = self.member(member.id)?.title
+        let taken = others.compactMap { bound[$0.id] }
+        // While the app is starting, wait for the right window before settling for another one.
+        let guess = !reopened || tries < 40
+        queue.async {
+            let found = Self.pick(pid, own: own, title: title, name: member.name, taken: taken, several: several, guess: guess)
+            guard let w = found else {
+                let live = several && taken.contains { !AX.isGone($0) }
+                DispatchQueue.main.async {
+                    guard gen == self.generation else { return }
+                    if live, !reopened {
+                        self.bound[member.id] = nil
+                        if let next = others.first(where: { self.bound[$0.id] != nil }) { self.select(next.id) }
+                        // Not inside this block: a dialog here would hold up the main queue.
+                        RunLoop.main.perform { self.windowClosed?(member) }
+                        return
+                    }
+                    // Running with every window closed: opening it again makes the app show one.
+                    if !reopened { self.open(member) }
+                    retry(true)
+                }
+                return
+            }
+            let full = AX.isFullScreen(w)
+            AX.set(w, kAXMinimizedAttribute, kCFBooleanFalse)
+            if !full {
+                AX.setFrame(w, target)
+                self.bringToCurrentDesktop(w, pid, target)
+                Self.align(taken, to: target)
+            }
+            AXUIElementPerformAction(w, kAXRaiseAction as CFString)
+            AX.set(w, kAXMainAttribute, kCFBooleanTrue)
+            AX.set(AX.app(pid), kAXFrontmostAttribute, kCFBooleanTrue)
+            let actual = full ? AX.frame(w) : self.keepOnScreen(w)
+            if !full, let actual, actual != target { Self.align(taken, to: actual) }
+            DispatchQueue.main.async {
+                guard gen == self.generation else { return }
+                self.window = w
+                self.bind(member.id, to: w)
+                self.lastShown[member.bundleID] = member.id
+                self.attached = true
+                self.ignoreUntil = Date() + 0.4
+                if !full, let actual { self.place(actual, animated: true); self.restingSize = actual.size }
+                self.cover?(nil)
+                self.hideOthers()
+                self.restack()
+                if several { // the raised window may not be in front of its siblings yet
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { if gen == self.generation { self.restack() } }
+                }
+                self.observe(pid)
+                self.refreshWindows()
+                self.sync(pid) // some apps restore their own size right after being shown
+                let ms = Int(Date().timeIntervalSince(started) * 1000)
+                self.log.notice("switched to \(member.bundleID, privacy: .public) in \(ms) ms, exact fit: \(actual == target), full screen: \(full)")
+            }
+        }
+    }
+
+    /// The window a member stands for. Runs on `queue`.
+    private static func pick(_ pid: pid_t, own: AXUIElement?, title: String?, name: String,
+                             taken: [AXUIElement], several: Bool, guess: Bool) -> AXUIElement? {
+        if let own, !AX.isGone(own), several || AX.isListed(own, pid) { return own }
+        let main = AX.mainWindow(pid)
+        guard several else { return main }
+        let free = AX.windows(pid).filter { !taken.contains($0) }
+        if let i = WindowTitle.match([title], to: free.map(AX.title), app: name)[0] { return free[i] }
+        guard guess else { return nil }
+        return free.first { $0 == main } ?? free.first
+    }
+
+    /// Lays the app's other windows exactly behind the shown one. Runs on `queue`.
+    private static func align(_ windows: [AXUIElement], to f: CGRect) {
+        for w in windows where !AX.isFullScreen(w) && !AX.isMinimized(w) && AX.frame(w) != f { AX.setFrame(w, f) }
+    }
+
+    private func bind(_ id: String, to w: AXUIElement) {
+        for (other, x) in bound where other != id && x == w { bound[other] = nil }
+        bound[id] = w
+        if closedIDs.remove(id) != nil { runningIDs.insert(id) }
+    }
+
+    /// Windows of the active member's siblings.
+    private var windowsBehind: [AXUIElement] {
+        activeID.flatMap(member).map { siblings(of: $0).compactMap { bound[$0.id] } } ?? []
+    }
+
+    /// Activating an app whose window is on another desktop makes macOS jump there, away from the
+    /// group. There is no public call to change a window's desktop, but a window that enters a
+    /// display joins the desktop shown on it, so a detour over a second display does it. With one
+    /// display macOS jumps, and the shell follows (see `Shell.stack`). Runs on `queue`.
+    private func bringToCurrentDesktop(_ w: AXUIElement, _ pid: pid_t, _ target: CGRect) {
+        guard !isShown(w, pid) else { return }
+        let detour = DispatchQueue.main.sync { () -> CGRect? in
+            guard NSScreen.screensHaveSeparateSpaces else { return nil }
+            let here = Self.screen(containing: target)
+            return NSScreen.screens.map { Layout.flip($0.visibleFrame, primaryHeight: Self.primaryHeight) }.first { $0 != here }
+        }
+        if let detour {
+            AX.setOrigin(w, CGPoint(x: detour.minX + 40, y: detour.minY + 40))
+            AX.setFrame(w, target)
+        }
+        let moved = detour != nil && isShown(w, pid)
+        log.notice("window was on another desktop, brought here: \(moved)")
+    }
+
+    /// Whether the window is on a desktop that is showing now. A window that was hidden or
+    /// minimized takes a moment to appear, so this waits for a clear answer.
+    private func isShown(_ w: AXUIElement, _ pid: pid_t) -> Bool {
+        for _ in 0..<40 {
+            if let f = AX.frame(w), Self.windowNumber(pid: pid, frame: f) != nil { return true }
+            usleep(15_000)
+        }
+        return false
+    }
+
+    private func observe(_ pid: pid_t) {
+        observer = WindowObserver(pid: pid) { [weak self] in self?.windowChanged(pid) }
+    }
+
+    private func place(_ f: CGRect, animated: Bool = false) {
+        windowFrame = f
+        placeShell?(besideList, true, animated)
+    }
+
+    /// Where the shell takes the member window to be. The list never leaves the screen, even when
+    /// the window fills it; only while the user drags the group it follows the mouse anywhere.
+    private var besideList: CGRect {
+        let screen = Self.screen(containing: windowFrame)
+        if NSEvent.pressedMouseButtons & 1 != 0, !Layout.fills(windowFrame, screen) { return windowFrame }
+        return Layout.besideList(windowFrame, in: screen)
+    }
+
+    /// A window with a large minimum size may reach past the screen's edge. Runs on `queue`.
+    private func keepOnScreen(_ w: AXUIElement) -> CGRect? {
+        guard let f = AX.frame(w) else { return nil }
+        let (fitted, slides) = DispatchQueue.main.sync { () -> (CGRect, Bool) in
+            let screen = Self.screen(containing: f)
+            let slides = self.attached && Layout.fills(f, screen) && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            if slides { self.ignoreUntil = Date() + 0.5 }
+            return (Layout.fit(f, in: screen), slides)
+        }
+        guard fitted != f else { return f }
+        if slides { Self.slide(w, from: f, to: fitted) }
+        AX.setFrame(w, fitted)
+        return AX.frame(w)
+    }
+
+    /// Eases a zoomed window out from under the list. Goes by the clock, so that an app that is
+    /// slow to resize takes fewer steps rather than longer. Runs on `queue`.
+    private static func slide(_ w: AXUIElement, from: CGRect, to: CGRect) {
+        let start = Date(), time = 0.16
+        while true {
+            let x = Date().timeIntervalSince(start) / time
+            guard x < 1 else { return }
+            let f = Layout.mix(from, to, 1 - pow(1 - x, 3))
+            AX.setSize(w, f.size)
+            AX.setOrigin(w, f.origin)
+            usleep(8_000)
+        }
+    }
+
+    /// Puts the shell's panels directly in front of and behind the member window, so no other
+    /// app's window can sit between them. A window that was just shown takes a moment to
+    /// appear in the system's list, hence the retries.
+    private func restack(tries: Int = 8) {
+        guard window != nil, let id = activeID, let pid = app(id)?.processIdentifier else { return }
+        if let number = Self.windowNumber(pid: pid, frame: windowFrame) {
+            stackShell?(number)
+            // Right after a switch the app may not count as frontmost yet; do not lower the list then.
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { updateLevel() }
+            return
+        }
+        guard tries > 0 else { return }
+        let gen = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            if let self, gen == self.generation { self.restack(tries: tries - 1) }
+        }
+    }
+
+    /// Clicking the shell, or activating App Clan, lets macOS reorder our two panels. An empty group
+    /// needs nothing: its panels are attached to each other, and stacking it would fetch it from
+    /// another desktop.
+    func fixStacking() { restack() }
+
+    private static func windowNumber(pid: pid_t, frame: CGRect) -> CGWindowID? {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.first { w in
+            guard w[kCGWindowOwnerPID as String] as? pid_t == pid, w[kCGWindowLayer as String] as? Int == 0,
+                  let d = w[kCGWindowBounds as String] as? NSDictionary, let b = CGRect(dictionaryRepresentation: d) else { return false }
+            return abs(b.minX - frame.minX) < 3 && abs(b.minY - frame.minY) < 3
+                && abs(b.width - frame.width) < 3 && abs(b.height - frame.height) < 3
+        }?[kCGWindowNumber as String] as? CGWindowID
+    }
+
+    private func deactivate() {
+        generation += 1
+        settle?.cancel()
+        activeID = nil; window = nil; observer = nil; pendingOrigin = nil
+        attached = false; userResized = false; lastMain = nil
+    }
+
+    private func hideOthers() {
+        let active = activeID.flatMap(member)?.bundleID
+        for m in state.members where m.bundleID != active {
+            guard let a = app(m.id), !a.isHidden else { continue }
+            note { try hidden.insert(m.bundleID, pid: a.processIdentifier) }
+            a.hide()
+        }
+    }
+
+    private func unhide(_ app: NSRunningApplication) {
+        app.unhide()
+        if let id = app.bundleIdentifier { note { try hidden.remove(id) } }
+    }
+
+    private func note(_ change: () throws -> Void) {
+        do { try change() } catch {
+            log.error("cannot save hidden apps: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Called on quit, so no window is left hidden.
+    func showAll() { state.members.forEach { app($0.id).map(unhide) } }
+
+    private func activated(_ app: NSRunningApplication) {
+        guard let id = app.bundleIdentifier, let first = state.members(of: id).first, !lockedIDs.contains(first.id),
+              // A late event about an app that is no longer in front must not switch back to it.
+              NSWorkspace.shared.frontmostApplication?.bundleIdentifier == id else { return }
+        if activeID.flatMap(member)?.bundleID == id {
+            used?()
+            restack()
+            return sync(app.processIdentifier) // perhaps with another of its windows in front
+        }
+        guard state.members(of: id).count > 1 else { return select(first.id, covered: false) }
+        let gen = generation, pid = app.processIdentifier
+        queue.async {
+            let main = AX.mainWindow(pid)
+            DispatchQueue.main.async {
+                guard gen == self.generation else { return }
+                let ids = self.state.members(of: id).map(\.id)
+                let shown = ids.first { main != nil && self.bound[$0] == main } ?? ids.first { $0 == self.lastShown[id] } ?? ids.first
+                if let shown { self.select(shown, covered: false) }
+            }
+        }
+    }
+
+    private func open(_ m: Member) {
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: m.bundleID) ?? URL(fileURLWithPath: m.path)
+        NSWorkspace.shared.openApplication(at: url, configuration: config) { [log] _, error in
+            if let error { log.error("cannot open \(m.bundleID, privacy: .public): \(error.localizedDescription, privacy: .public)") }
+        }
+    }
+
+    // MARK: Moving together
+
+    /// Where the member window is, or would be.
+    var currentFrame: CGRect { window == nil ? targetFrame : windowFrame }
+
+    /// The user dragged the shell: bring the window along. Only the newest position is applied.
+    func shellDragged(to origin: CGPoint) {
+        guard let w = window else {
+            let f = CGRect(origin: origin, size: targetFrame.size)
+            state.frame = f
+            placeShell?(f, false, false)
+            return settleSoon()
+        }
+        place(CGRect(origin: origin, size: windowFrame.size))
+        let idle = pendingOrigin == nil
+        pendingOrigin = origin
+        ignoreUntil = Date() + 0.3
+        settleSoon()
+        let behind = windowsBehind
+        if idle { queue.async { self.flushMove(w, behind) } }
+    }
+
+    private func flushMove(_ w: AXUIElement, _ behind: [AXUIElement]) {
+        guard let p = DispatchQueue.main.sync(execute: { () -> CGPoint? in
+            defer { self.pendingOrigin = nil }
+            return self.window == w ? self.pendingOrigin : nil
+        }) else { return }
+        AX.setOrigin(w, p)
+        for b in behind where !AX.isFullScreen(b) { AX.setOrigin(b, p) }
+    }
+
+    /// The member window moved, changed size, or was replaced: by the user or by the app itself.
+    private func windowChanged(_ pid: pid_t) {
+        updateLevelSoon()
+        if Date() > ignoreUntil, NSEvent.pressedMouseButtons & 1 != 0 { userResized = true }
+        sync(pid)
+    }
+
+    /// Brings the shell in line with the member window. Notifications arrive faster than windows
+    /// can be read, so there is one read at a time and one more after the last notification.
+    private func sync(_ pid: pid_t) {
+        guard attached else { return }
+        let gen = generation, wait = ignoreUntil.timeIntervalSinceNow
+        if wait > 0 {
+            // Our own change is still settling. Look afterwards, or the app's reply to it is lost.
+            guard !recheckPlanned else { return }
+            recheckPlanned = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait + 0.05) {
+                self.recheckPlanned = false
+                if gen == self.generation { self.sync(pid) }
+                else if self.attached, let id = self.activeID, let now = self.app(id) { self.sync(now.processIdentifier) }
+            }
+            return
+        }
+        guard !reading else { readAgain = true; return }
+        reading = true
+        let old = window, target = targetFrame
+        let active = activeID.flatMap(member)
+        let others = active.map(siblings) ?? [], several = !others.isEmpty
+        let behind = others.compactMap { m in bound[m.id].map { (id: m.id, window: $0) } }
+        queue.async {
+            // Stay with the window we have; another one takes over only when it is gone, so that
+            // opening a settings window does not pull the shell away.
+            var w = old
+            if let o = old, AX.isGone(o) || AX.isMinimized(o) { w = nil }
+            let main = AX.mainWindow(pid).flatMap { AX.isMinimized($0) ? nil : $0 }
+            if let main, w == nil || (!several && main != w && !AX.isListed(w!, pid)) { w = main }
+            let other = behind.first { $0.window == main }?.id
+            let replaced = w != old
+            let full = w.map(AX.isFullScreen) ?? false
+            if let w, replaced, other == nil, !full { AX.setFrame(w, target) }
+            let f = w.flatMap { replaced && other == nil && !full ? self.keepOnScreen($0) : AX.frame($0) }
+            DispatchQueue.main.async {
+                self.reading = false
+                defer { if self.readAgain { self.readAgain = false; if gen == self.generation { self.sync(pid) } } }
+                guard gen == self.generation, Date() > self.ignoreUntil else { return }
+                // The user went to another window that has its own icon, or closed this one.
+                let turned = self.lastMain != nil && main != self.lastMain
+                    && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+                self.lastMain = main
+                if let other, replaced || turned { return self.select(other, covered: false) }
+                guard let w else {
+                    if old != nil { self.window = nil; self.placeShell?(self.targetFrame, false, true) }
+                    return
+                }
+                guard !full, let f else { return }
+                if w != old {
+                    self.log.notice("following another window of the active member")
+                    self.window = w
+                    if let id = self.activeID { self.bind(id, to: w) }
+                    self.ignoreUntil = Date() + 0.4
+                    self.restingSize = f.size
+                    self.place(f, animated: true)
+                    self.restack()
+                } else if f != self.windowFrame {
+                    let fills = Layout.fills(f, Self.screen(containing: f))
+                    self.place(f, animated: fills || Date() < self.zoomingUntil)
+                    if several { self.queue.async { Self.align(behind.map(\.window), to: f) } }
+                    self.settleSoon(after: fills ? 0.08 : 0.35) // make room for the list at once
+                }
+            }
+        }
+    }
+
+    /// When movement stops: make sure bar and window are both on screen, then remember the place.
+    private func settleSoon(after delay: TimeInterval = 0.35) {
+        settle?.cancel()
+        let gen = generation
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, gen == self.generation else { return }
+            // Still held by the user: wait, or we would pull the window out of their hand.
+            if NSEvent.pressedMouseButtons & 1 != 0 { return self.settleSoon() }
+            guard let w = self.window else { self.placeShell?(self.targetFrame, false, false); return self.save() }
+            let behind = self.windowsBehind
+            self.queue.async {
+                guard !AX.isFullScreen(w), let f = AX.frame(w) else { return }
+                let actual = self.keepOnScreen(w) ?? f
+                Self.align(behind, to: actual)
+                DispatchQueue.main.async {
+                    guard gen == self.generation else { return }
+                    self.ignoreUntil = Date() + 0.3
+                    // Zoomed or tiled by macOS: as deliberate as dragging the edge.
+                    let filled = f.height >= Self.screen(containing: f).height - 2
+                    let group = Layout.groupFrame(self.targetFrame.size, before: self.restingSize, after: actual, byUser: self.userResized || filled)
+                    self.log.notice("window came to rest at \(Int(actual.width))x\(Int(actual.height)), group is \(Int(group.width))x\(Int(group.height))")
+                    self.state.frame = group
+                    self.restingSize = actual.size
+                    self.userResized = false
+                    self.place(actual, animated: actual != f)
+                    self.save()
+                }
+            }
+        }
+        settle = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    // MARK: Status
+
+    /// The list is raised only while the member's app is in front, so that it never covers other
+    /// apps, and not while another window of that app (settings, say) reaches over the list.
+    private func updateLevel() {
+        guard let id = activeID, let app = app(id) else { raiseShell?(false, nil); return }
+        let pid = app.processIdentifier
+        guard window != nil else {
+            // Being put in place: `select` has raised the list already.
+            if attached { raiseShell?(false, nil) }
+            return
+        }
+        let number = Self.windowNumber(pid: pid, frame: windowFrame)
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+            raiseShell?(false, number)
+            return
+        }
+        // Not found while it changes size: the list must stay above it just then.
+        guard let number else { return }
+        var list = Layout.bar(beside: besideList)
+        list.size.width += ShellStyle.innerRadius
+        let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let inFront = all.prefix { $0[kCGWindowNumber as String] as? CGWindowID != number }
+        let covered = inFront.contains { w in
+            guard w[kCGWindowOwnerPID as String] as? pid_t == pid, w[kCGWindowLayer as String] as? Int == 0,
+                  w[kCGWindowAlpha as String] as? Double ?? 1 > 0,
+                  let d = w[kCGWindowBounds as String] as? NSDictionary, let b = CGRect(dictionaryRepresentation: d) else { return false }
+            let sibling = abs(b.minX - windowFrame.minX) < 3 && abs(b.minY - windowFrame.minY) < 3
+            return !sibling && b.width > 50 && b.height > 50 && b.intersects(list)
+        }
+        raiseShell?(!covered, number)
+    }
+
+    /// Windows opening or moving are reported in bursts.
+    private func updateLevelSoon() {
+        guard !levelCheckPlanned else { return }
+        levelCheckPlanned = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            self?.levelCheckPlanned = false
+            self?.updateLevel()
+        }
+    }
+
+    /// A mouse press in some other app.
+    private func clicked(_ event: NSEvent) {
+        guard window != nil, let id = activeID, let pid = app(id)?.processIdentifier,
+              let number = Self.windowNumber(pid: pid, frame: windowFrame),
+              NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == Int(number) else { return }
+        raiseShell?(true, number)
+        // macOS zooms the window now, or back; the shell glides along.
+        let y = Self.primaryHeight - NSEvent.mouseLocation.y - windowFrame.minY
+        if event.type == .leftMouseDown, event.clickCount == 2, y < 40 { zoomingUntil = Date() + 0.8 }
+    }
+
+    /// Picking the member in Mission Control raises it without telling us, so check now and then.
+    private func checkStacking() {
+        guard window != nil, let id = activeID, let pid = app(id)?.processIdentifier,
+              let number = Self.windowNumber(pid: pid, frame: windowFrame) else { return }
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let order = list.compactMap { $0[kCGWindowNumber as String] as? CGWindowID }
+        if shellIsStacked?(number, order) == false { stackShell?(number) }
+    }
+
+    private func poll() {
+        checkStacking()
+        updateLevel()
+        if let id = activeID, let app = app(id) { sync(app.processIdentifier) } // in case a notification was missed
+        refreshAccess()
+        refreshWindows()
+        guard canReadDock, !state.members.isEmpty else { return }
+        queue.async {
+            let all = AX.dockBadges()
+            DispatchQueue.main.async {
+                var next: [String: String] = [:]
+                var seen: Set<String> = [] // the badge is the app's: show it once
+                for m in self.state.members where seen.insert(m.bundleID).inserted {
+                    if let label = all[self.app(m.id)?.bundleURL?.standardizedFileURL.path ?? m.path] { next[m.id] = label }
+                }
+                if next != self.badges { self.badges = next }
+            }
+        }
+    }
+
+    /// Finds out which window belongs to which member and which have no icon yet.
+    private func refreshWindows() {
+        guard !scanning, !tokens.isEmpty else { return }
+        let apps = Set(state.members.filter { !lockedIDs.contains($0.id) }.map(\.bundleID))
+            .compactMap { id in app(id).map { (id: id, pid: $0.processIdentifier) } }
+        let known = bound
+        scanning = true
+        scanQueue.async {
+            let gone = Set(known.filter { AX.isGone($0.value) }.keys)
+            let found = apps.map { a in
+                (id: a.id, main: AX.mainWindow(a.pid), windows: AX.windows(a.pid).map { (window: $0, title: AX.title($0)) })
+            }
+            DispatchQueue.main.async {
+                self.scanning = false
+                guard !self.tokens.isEmpty else { return }
+                for id in gone where self.bound[id] == known[id] { self.bound[id] = nil }
+                var free: [FreeWindow] = [], closed: Set<String> = [], next = self.state
+                for a in found {
+                    let members = self.state.members(of: a.id)
+                    guard let first = members.first else { continue }
+                    var rest = a.windows.filter { !self.bound.values.contains($0.window) }
+                    if members.count == 1 {
+                        // An icon that was not used yet will show the main window.
+                        if self.bound[first.id] == nil {
+                            self.expected[first.id] = a.main
+                            rest.removeAll { $0.window == a.main }
+                        }
+                        if first.title != nil { next.setTitle(nil, of: first.id) }
+                    } else {
+                        let unbound = members.filter { self.bound[$0.id] == nil }
+                        let hits = WindowTitle.match(unbound.map(\.title), to: rest.map(\.title), app: first.name)
+                        for (m, hit) in zip(unbound, hits) {
+                            if let hit { self.bind(m.id, to: rest[hit].window) } else { closed.insert(m.id) }
+                        }
+                        rest.removeAll { self.bound.values.contains($0.window) }
+                        for m in members {
+                            guard let w = self.bound[m.id], let t = a.windows.first(where: { $0.window == w })?.title,
+                                  !t.isEmpty, t != m.title else { continue }
+                            next.setTitle(t, of: m.id)
+                        }
+                    }
+                    free += rest.map { FreeWindow(id: Int(bitPattern: CFHash($0.window)), window: $0.window, bundleID: a.id, app: first.name, title: $0.title) }
+                }
+                if next != self.state { self.state = next; self.save() }
+                if free != self.freeWindows { self.freeWindows = free }
+                if closed != self.closedIDs { self.closedIDs = closed; self.refreshRunning() }
+                self.checkNewApps(found.filter { !$0.windows.isEmpty }.map(\.id))
+            }
+        }
+    }
+
+    /// `seen`: apps that have windows by now.
+    private func checkNewApps(_ seen: [String]) {
+        // Not while a member is still being put in place: its window may count as free, and it
+        // would take the focus from the dialog.
+        guard attached, !newApps.isEmpty else { return }
+        var apps: [Member] = []
+        for id in seen {
+            guard let until = newApps[id], let m = state.members(of: id).first else { continue }
+            if freeWindows.contains(where: { $0.bundleID == id }) {
+                newApps[id] = nil
+                apps.append(m)
+            } else if until == .distantFuture {
+                newApps[id] = Date() + 10
+            } else if until < Date() {
+                newApps[id] = nil
+            }
+        }
+        guard !apps.isEmpty else { return }
+        let windows = freeWindows.filter { w in apps.contains { $0.bundleID == w.bundleID } }
+        // Not inside this block: a dialog here would hold up the main queue.
+        RunLoop.main.perform { self.windowsOutside?(apps, windows) }
+    }
+
+    private func refreshAccess() {
+        let before = lockedIDs
+        let apps = Set(state.members.map(\.bundleID)).filter { !AX.canControl([$0]) }
+        let locked = Set(state.members.filter { apps.contains($0.bundleID) }.map(\.id))
+        if locked != before {
+            lockedIDs = locked
+            log.notice("members without access: \(locked.sorted().joined(separator: " "), privacy: .public)")
+        }
+        let dock = AX.canControl([AX.dockID])
+        if dock != canReadDock { canReadDock = dock; log.notice("dock access: \(dock)") }
+        // Access just granted to the member the user is waiting for: put it in place.
+        if let id = activeID, before.contains(id), !locked.contains(id) { select(id) }
+    }
+
+    private func refreshRunning() {
+        let open = Set(state.members.map(\.id).filter { app($0) != nil })
+        bound = bound.filter { open.contains($0.key) }
+        runningIDs = open.subtracting(closedIDs)
+        if let id = activeID, attached, !open.contains(id) {
+            deactivate()
+            placeShell?(targetFrame, false, true)
+        }
+    }
+
+    /// The running app of a member, or with this bundle identifier.
+    func app(_ id: String) -> NSRunningApplication? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: member(id)?.bundleID ?? id).first { !$0.isTerminated }
+    }
+
+    private func save() {
+        guard canSave else { return }
+        do { try store.save(state) } catch {
+            log.error("cannot save group: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    // MARK: Screens
+
+    static var primaryHeight: CGFloat { NSScreen.screens.first?.frame.height ?? 0 }
+
+    /// Usable area of the screen holding most of `r`, in Accessibility coordinates.
+    static func screen(containing r: CGRect?) -> CGRect {
+        let areas = NSScreen.screens.map { Layout.flip($0.visibleFrame, primaryHeight: primaryHeight) }
+        func overlap(_ a: CGRect) -> CGFloat {
+            guard let r else { return 0 }
+            let i = a.intersection(r)
+            return i.isNull ? 0 : i.width * i.height
+        }
+        let best = areas.max { overlap($0) < overlap($1) }
+        if let best, overlap(best) > 0 { return best }
+        return areas.first ?? CGRect(x: 0, y: 0, width: 1280, height: 800)
+    }
+}
+
+extension Clan {
+    /// Fills the bar with sample data for `--snapshot`, without opening or moving any app.
+    func previewMembers(_ paths: [String]) {
+        for p in paths {
+            guard let id = Bundle(path: p)?.bundleIdentifier else { continue }
+            state.add(Member(bundleID: id, name: id, path: p))
+        }
+        if let m = state.members.first { state.rename(m.id, to: "Công việc") }
+        if let m = state.members.last { // two windows of one app
+            state.setTitle("Danh sách việc", of: m.id)
+            state.add(Member(bundleID: m.bundleID, name: m.name, path: m.path, key: "2", title: "main.swift — app_clan"))
+        }
+        runningIDs = Set(state.members.dropLast().map(\.id))
+        activeID = state.members.first?.id
+        if state.members.count > 1 { badges = [state.members[1].id: "3"] }
+    }
+}

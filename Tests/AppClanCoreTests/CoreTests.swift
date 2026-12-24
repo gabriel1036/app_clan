@@ -1,0 +1,228 @@
+import XCTest
+@testable import AppClanCore
+
+final class CoreTests: XCTestCase {
+    let screen = CGRect(x: 0, y: 33, width: 1512, height: 900)
+
+    func testFlipIsItsOwnInverse() {
+        let r = CGRect(x: 10, y: 50, width: 300, height: 200)
+        XCTAssertEqual(Layout.flip(r, primaryHeight: 982), CGRect(x: 10, y: 732, width: 300, height: 200))
+        XCTAssertEqual(Layout.flip(Layout.flip(r, primaryHeight: 982), primaryHeight: 982), r)
+    }
+
+    func testBarAndWindowFormOneRectangle() {
+        let w = CGRect(x: 400, y: 100, width: 900, height: 700)
+        let bar = Layout.bar(beside: w)
+        XCTAssertEqual(bar.maxX, w.minX)
+        XCTAssertEqual(bar.minY, w.minY)
+        XCTAssertEqual(bar.maxY, w.maxY)
+    }
+
+    func testMaximizedGroupFillsScreen() {
+        let w = Layout.fit(screen, in: screen)
+        XCTAssertEqual(Layout.bar(beside: w).union(w), screen)
+    }
+
+    func testFitKeepsWindowThatAlreadyFits() {
+        let w = CGRect(x: 400, y: 100, width: 900, height: 700)
+        XCTAssertEqual(Layout.fit(w, in: screen), w)
+    }
+
+    func testFitWorksOnScreenLeftOfPrimary() {
+        let left = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
+        let r = Layout.fit(CGRect(x: -1920, y: 0, width: 800, height: 600), in: left)
+        XCTAssertEqual(r.minX, -1920 + Layout.barWidth)
+        XCTAssertEqual(r.width, 800)
+    }
+
+    func testInitialWindowFits() {
+        let w = Layout.initialWindow(in: screen)
+        XCTAssertEqual(Layout.fit(w, in: screen), w)
+    }
+
+    func testSmallMemberDoesNotShrinkGroup() {
+        let group = CGSize(width: 1100, height: 760), small = CGSize(width: 674, height: 408)
+        let moved = CGRect(origin: CGPoint(x: 50, y: 60), size: small)
+        XCTAssertEqual(Layout.groupFrame(group, before: small, after: moved, byUser: false),
+                       CGRect(origin: moved.origin, size: group))
+        let grown = CGRect(x: 50, y: 60, width: 900, height: 408)
+        XCTAssertEqual(Layout.groupFrame(group, before: small, after: grown, byUser: false).size, group)
+        // Only the side the user changed counts.
+        XCTAssertEqual(Layout.groupFrame(group, before: small, after: grown, byUser: true).size, CGSize(width: 900, height: 760))
+    }
+
+    func testMix() {
+        let a = CGRect(x: 0, y: 0, width: 100, height: 100), b = CGRect(x: 10, y: 20, width: 200, height: 50)
+        XCTAssertEqual(Layout.mix(a, b, 0), a)
+        XCTAssertEqual(Layout.mix(a, b, 1), b)
+    }
+
+    func testMembers() {
+        var s = ClanState()
+        for id in ["a", "b", "c"] { XCTAssertTrue(s.add(Member(bundleID: id, name: id, path: "/\(id)"))) }
+        XCTAssertFalse(s.add(Member(bundleID: "a", name: "x", path: "/x")))
+        s.move("c", by: -1); XCTAssertEqual(s.members.map(\.id), ["a", "c", "b"])
+        s.move("a", by: -1); XCTAssertEqual(s.members.map(\.id), ["a", "c", "b"])
+        s.move("b", by: 5); XCTAssertEqual(s.members.map(\.id), ["a", "c", "b"])
+        s.remove("c"); XCTAssertEqual(s.members.map(\.id), ["a", "b"])
+    }
+
+    func testCascadeStaysOnScreenAndAvoidsOtherGroups() {
+        var taken = [CGRect(x: 237, y: 142, width: 1000, height: 720)]
+        for _ in 0..<12 {
+            let r = Layout.cascade(from: taken.last!, in: screen, avoiding: taken)
+            XCTAssertEqual(Layout.fit(r, in: screen), r)
+            XCTAssertFalse(taken.contains { $0.origin == r.origin })
+            taken.append(r)
+        }
+        let full = Layout.fit(screen, in: screen)
+        XCTAssertNotEqual(Layout.cascade(from: full, in: screen, avoiding: [full]), full)
+    }
+
+    func testTitle() {
+        var s = ClanState()
+        XCTAssertEqual(s.title, "Nhóm trống")
+        for id in ["a", "b", "c"] { s.add(Member(bundleID: id, name: id, path: "/")) }
+        XCTAssertEqual(s.title, "a, b, c")
+        s.add(Member(bundleID: "d", name: "d", path: "/"))
+        XCTAssertEqual(s.title, "a, b, c +1")
+    }
+
+    func testShortTitle() {
+        XCTAssertEqual(WindowTitle.short("main.swift — app_clan", app: "Visual Studio Code"), "app_clan")
+        XCTAssertEqual(WindowTitle.short("main.swift — app_clan — Visual Studio Code", app: "Visual Studio Code"), "app_clan")
+        XCTAssertEqual(WindowTitle.short("app_clan", app: "Visual Studio Code"), "app_clan")
+        XCTAssertEqual(WindowTitle.short("Inbox - Mail - Google Chrome - Work", app: "Google Chrome"), "Inbox - Mail")
+        XCTAssertEqual(WindowTitle.short("Zalo", app: "Zalo"), "Zalo")
+        XCTAssertEqual(WindowTitle.short("", app: "Zalo"), "")
+    }
+
+    func testMatchingWindowsByTitle() {
+        let app = "Visual Studio Code"
+        // Another file is open in "a"; the exact title still goes first.
+        XCTAssertEqual(WindowTitle.match(["x — a", "y — b"], to: ["y — b", "z — a"], app: app), [1, 0])
+        XCTAssertEqual(WindowTitle.match(["x — a", "y — a"], to: ["y — a", "z — a"], app: app), [1, 0])
+        XCTAssertEqual(WindowTitle.match(["a", "a", nil, ""], to: ["a", ""], app: app), [0, nil, nil, nil])
+        XCTAssertEqual(WindowTitle.match(["x — a"], to: ["x — c"], app: app), [nil])
+    }
+
+    func testSeveralWindowsOfOneApp() throws {
+        var s = ClanState()
+        XCTAssertTrue(s.add(Member(bundleID: "code", name: "Code", path: "/")))
+        XCTAssertTrue(s.add(Member(bundleID: "code", name: "Code", path: "/", key: "2", title: "b")))
+        XCTAssertFalse(s.add(Member(bundleID: "code", name: "Code", path: "/", key: "2")))
+        XCTAssertEqual(s.members(of: "code").map(\.id), ["code", "2"])
+        XCTAssertEqual(s.title, "Code")
+        XCTAssertEqual(try JSONDecoder().decode(ClanState.self, from: JSONEncoder().encode(s)), s)
+        s.remove("code")
+        XCTAssertEqual(s.members.map(\.title), ["b"])
+    }
+
+    func testRename() throws {
+        var s = ClanState()
+        for id in ["a", "b"] { s.add(Member(bundleID: id, name: id, path: "/")) }
+        s.rename("a", to: "  Công việc \n")
+        s.rename("missing", to: "x")
+        XCTAssertEqual(s.members.map(\.customName), ["Công việc", nil])
+        XCTAssertEqual(s.title, "Công việc, b")
+        s.setTitle("window", of: "a") // the window's title changes on its own
+        XCTAssertEqual(try JSONDecoder().decode(ClanState.self, from: JSONEncoder().encode(s)).members[0].customName, "Công việc")
+        s.rename("a", to: "  ")
+        XCTAssertNil(s.members[0].customName)
+    }
+
+    func testFileFromBeforeSeveralGroupsIsOpen() throws {
+        let old = Data(#"{"frame":[[1,2],[3,4]],"members":[{"bundleID":"a","name":"A","path":"/A.app"}]}"#.utf8)
+        var s = try JSONDecoder().decode(ClanState.self, from: old)
+        XCTAssertFalse(s.isClosed)
+        XCTAssertEqual(s.members.map(\.id), ["a"])
+        s.isClosed = true
+        XCTAssertTrue(try JSONDecoder().decode(ClanState.self, from: JSONEncoder().encode(s)).isClosed)
+    }
+
+    func testOneFilePerGroup() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func names() -> [String] { ClanStore.all(in: dir).map(\.url.lastPathComponent) }
+        let first = ClanStore.next(in: dir, besides: [])
+        XCTAssertEqual(first.url.lastPathComponent, "clan.json")
+        let second = ClanStore.next(in: dir, besides: [first]) // the first is not saved yet
+        XCTAssertEqual(second.url.lastPathComponent, "clan-2.json")
+        try second.save(ClanState())
+        try first.save(ClanState())
+        try ClanStore(url: dir.appendingPathComponent("clan-10.json")).save(ClanState())
+        try Data().write(to: dir.appendingPathComponent("clan-old.json"))
+        XCTAssertEqual(names(), ["clan.json", "clan-2.json", "clan-10.json"])
+        try first.delete()
+        try first.delete() // already gone
+        XCTAssertEqual(names(), ["clan-2.json", "clan-10.json"])
+        XCTAssertEqual(ClanStore.next(in: dir, besides: []).url.lastPathComponent, "clan-11.json")
+    }
+
+    func testMissionControlStrip() {
+        let real = CGRect(x: 300, y: 250, width: 700, height: 532)
+        XCTAssertTrue(Layout.isScaledDown(CGRect(x: 201, y: 646, width: 263, height: 200), from: real))
+        XCTAssertFalse(Layout.isScaledDown(real.offsetBy(dx: 50, dy: 0), from: real)) // moved
+        XCTAssertFalse(Layout.isScaledDown(CGRect(x: 300, y: 250, width: 400, height: 532), from: real)) // resized
+        XCTAssertFalse(Layout.isScaledDown(.zero, from: real))
+        let screen = CGRect(x: 0, y: 30, width: 1500, height: 900)
+        let thumb = CGRect(x: 200, y: 300, width: 260, height: 200)
+        let few = Layout.strip(beside: thumb, count: 3, in: screen)
+        XCTAssertEqual(few.icon, 28)
+        XCTAssertEqual(few.frame.maxX, thumb.minX)
+        XCTAssertEqual(few.frame.midY, thumb.midY)
+        let many = Layout.strip(beside: thumb, count: 9, in: screen)
+        XCTAssertLessThan(many.icon, 28)
+        XCTAssertLessThanOrEqual(many.frame.height, thumb.height)
+        let edge = Layout.strip(beside: CGRect(x: 5, y: 40, width: 90, height: 60), count: 20, in: screen)
+        XCTAssertTrue(screen.contains(edge.frame))
+        XCTAssertEqual(edge.icon, 14)
+    }
+
+    func testListStaysOnScreenBesideZoomedWindow() {
+        let screen = CGRect(x: 0, y: 33, width: 1512, height: 908)
+        XCTAssertTrue(Layout.fills(screen, screen))
+        XCTAssertTrue(Layout.fills(screen.insetBy(dx: 8, dy: 8), screen)) // tiled with margins
+        XCTAssertFalse(Layout.fills(Layout.fit(screen, in: screen), screen)) // the group at its largest
+        XCTAssertFalse(Layout.fills(CGRect(x: 0, y: 33, width: 1512, height: 600), screen))
+        // The shell is where it will be once the window has made room, so it does not move then.
+        XCTAssertEqual(Layout.besideList(screen, in: screen), Layout.fit(screen, in: screen))
+        XCTAssertEqual(Layout.bar(beside: Layout.besideList(screen, in: screen)).minX, screen.minX)
+        let small = CGRect(x: 239, y: 157, width: 1000, height: 720)
+        XCTAssertEqual(Layout.besideList(small, in: screen), small)
+    }
+
+    func testHiddenAppsSurviveACrash() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("hidden.json")
+        let first = HiddenApps(directory: dir)
+        XCTAssertEqual(first.pids, [:])
+        try first.insert("a", pid: 1)
+        try first.insert("b", pid: 2)
+        try first.insert("a", pid: 3) // the app was restarted
+        try first.remove("missing")
+        let next = HiddenApps(directory: dir)
+        XCTAssertEqual(next.pids, ["a": 3, "b": 2])
+        XCTAssertTrue(ClanStore.all(in: dir).isEmpty) // not taken for a group
+        try next.remove("a")
+        try next.remove("b")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        try Data("{".utf8).write(to: file)
+        XCTAssertEqual(HiddenApps(directory: dir).pids, [:])
+    }
+
+    func testStoreRoundTripMissingAndCorrupt() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = ClanStore(url: dir.appendingPathComponent("clan.json"))
+        XCTAssertNil(try store.load())
+        var s = ClanState()
+        s.add(Member(bundleID: "a", name: "A", path: "/A.app"))
+        s.frame = CGRect(x: 1, y: 2, width: 3, height: 4)
+        try store.save(s)
+        XCTAssertEqual(try store.load(), s)
+        try Data("{".utf8).write(to: store.url)
+        XCTAssertThrowsError(try store.load())
+    }
+}

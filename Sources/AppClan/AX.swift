@@ -1,0 +1,144 @@
+import AppKit
+import ApplicationServices
+
+/// Thin wrapper over the Accessibility API. Only window geometry, window titles and Dock badges are read;
+/// never the contents of another app's windows.
+enum AX {
+    static let dockID = "com.apple.dock"
+
+    /// Whether we may control these apps. macOS 27.3 grants access app by app; before that the
+    /// permission covers everything. With `ask`, macOS asks the user about the missing ones.
+    @discardableResult
+    static func canControl(_ bundleIDs: [String], ask: Bool = false) -> Bool {
+        var options: [String: Any] = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: ask]
+        if #available(macOS 27.3, *) {
+            options[kAXTrustedCheckOptionTargetBundleIdentifier as String] = bundleIDs
+        }
+        return AXIsProcessTrustedWithOptions(options as CFDictionary)
+    }
+
+    /// Opens "System & App Protection Override" ("Accessibility" before macOS 27.3).
+    static func openSettings() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+    }
+
+    static func app(_ pid: pid_t) -> AXUIElement {
+        let e = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(e, 1) // a hung app must not hang us
+        return e
+    }
+
+    static func get(_ e: AXUIElement, _ attr: String) -> CFTypeRef? {
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(e, attr as CFString, &v) == .success ? v : nil
+    }
+
+    static func element(_ e: AXUIElement, _ attr: String) -> AXUIElement? {
+        guard let v = get(e, attr), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+        return (v as! AXUIElement)
+    }
+
+    static func set(_ e: AXUIElement, _ attr: String, _ v: CFTypeRef) {
+        AXUIElementSetAttributeValue(e, attr as CFString, v)
+    }
+
+    /// The app's main standard window. Apps with custom-drawn windows may not report one as
+    /// standard; then any reasonably large window counts, so dialogs and palettes stay out.
+    static func mainWindow(_ pid: pid_t) -> AXUIElement? {
+        let app = app(pid)
+        func standard(_ w: AXUIElement) -> Bool { get(w, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole }
+        if let w = element(app, kAXMainWindowAttribute), standard(w) { return w }
+        let all = get(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        return all.first(where: standard) ?? all.first {
+            guard let s = frame($0)?.size else { return false }
+            return s.width >= 400 && s.height >= 300
+        }
+    }
+
+    /// The windows that can have an icon of their own, frontmost first.
+    static func windows(_ pid: pid_t) -> [AXUIElement] {
+        let all = get(app(pid), kAXWindowsAttribute) as? [AXUIElement] ?? []
+        let standard = all.filter { get($0, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole }
+        return standard.isEmpty ? mainWindow(pid).map { [$0] } ?? [] : standard
+    }
+
+    static func title(_ w: AXUIElement) -> String { get(w, kAXTitleAttribute) as? String ?? "" }
+
+    static func frame(_ w: AXUIElement) -> CGRect? {
+        guard let p = get(w, kAXPositionAttribute), let s = get(w, kAXSizeAttribute),
+              CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
+        var origin = CGPoint.zero, size = CGSize.zero
+        guard AXValueGetValue(p as! AXValue, .cgPoint, &origin),
+              AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
+        return CGRect(origin: origin, size: size)
+    }
+
+    static func setOrigin(_ w: AXUIElement, _ p: CGPoint) {
+        var p = p
+        set(w, kAXPositionAttribute, AXValueCreate(.cgPoint, &p)!)
+    }
+
+    static func setSize(_ w: AXUIElement, _ s: CGSize) {
+        var s = s
+        set(w, kAXSizeAttribute, AXValueCreate(.cgSize, &s)!)
+    }
+
+    static func setFrame(_ w: AXUIElement, _ r: CGRect) {
+        // Size first and last: macOS clamps size against the screen the window is currently on.
+        setSize(w, r.size); setOrigin(w, r.origin); setSize(w, r.size)
+    }
+
+    static func isMinimized(_ w: AXUIElement) -> Bool { get(w, kAXMinimizedAttribute) as? Bool ?? false }
+
+    /// The window was closed, as opposed to its app being too busy to answer.
+    static func isGone(_ w: AXUIElement) -> Bool {
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(w, kAXRoleAttribute as CFString, &v) == .invalidUIElement
+    }
+
+    /// Whether the app still lists the window. Windows on another desktop are not listed.
+    static func isListed(_ w: AXUIElement, _ pid: pid_t) -> Bool {
+        (get(app(pid), kAXWindowsAttribute) as? [AXUIElement] ?? []).contains(w)
+    }
+
+    static func isFullScreen(_ w: AXUIElement) -> Bool { get(w, "AXFullScreen") as? Bool ?? false }
+
+    /// Badge text of running apps as shown on the Dock, keyed by app path.
+    static func dockBadges() -> [String: String] {
+        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: dockID).first
+        else { return [:] }
+        var out: [String: String] = [:]
+        for list in get(app(dock.processIdentifier), kAXChildrenAttribute) as? [AXUIElement] ?? [] {
+            for item in get(list, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
+                guard let label = get(item, "AXStatusLabel") as? String, !label.isEmpty,
+                      let url = get(item, kAXURLAttribute) as? URL else { continue }
+                out[url.standardizedFileURL.path] = label
+            }
+        }
+        return out
+    }
+}
+
+/// Reports moves and resizes of one app's windows, on the main thread.
+final class WindowObserver {
+    private var observer: AXObserver?
+    private let handler: () -> Void
+
+    init?(pid: pid_t, handler: @escaping () -> Void) {
+        self.handler = handler
+        let callback: AXObserverCallback = { _, _, _, ref in
+            Unmanaged<WindowObserver>.fromOpaque(ref!).takeUnretainedValue().handler()
+        }
+        guard AXObserverCreate(pid, callback, &observer) == .success, let observer else { return nil }
+        let me = Unmanaged.passUnretained(self).toOpaque()
+        for n in [kAXWindowMovedNotification, kAXWindowResizedNotification, kAXMainWindowChangedNotification,
+                  kAXWindowCreatedNotification, kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification] {
+            AXObserverAddNotification(observer, AX.app(pid), n as CFString, me)
+        }
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+    }
+
+    deinit {
+        if let observer { CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes) }
+    }
+}
