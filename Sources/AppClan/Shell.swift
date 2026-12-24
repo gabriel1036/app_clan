@@ -140,12 +140,16 @@ private final class ShellPanel: NSPanel {
         /// The group's own window while its place is empty, and what lies on top of it.
         case window, onWindow
     }
-    var role = Role.frame { didSet { if role != oldValue { collectionBehavior = Self.behavior(role) } } }
+    var role = Role.frame { didSet { if role != oldValue { updateBehavior() } } }
+    /// Keeps macOS from going to this window's desktop, see `Shell.stayBehind`.
+    var staysBehind = false { didSet { if staysBehind != oldValue { updateBehavior() } } }
     var becameKey: (() -> Void)?
 
     override var canBecomeKey: Bool { role == .window }
     override var canBecomeMain: Bool { role == .window }
     override func becomeKey() { super.becomeKey(); becameKey?() }
+
+    private func updateBehavior() { collectionBehavior = Self.behavior(staysBehind ? .frame : role) }
 
     private static func behavior(_ role: Role) -> NSWindow.CollectionBehavior {
         switch role {
@@ -203,6 +207,7 @@ final class Shell {
     /// The desktop the empty group was last seen on.
     private var desktop: Int?
     private var spaceToken: NSObjectProtocol?
+    private var stayID = 0
 
     /// Time for the cover to become opaque.
     static var coverDelay: TimeInterval { calm ? 0 : 0.1 }
@@ -312,6 +317,26 @@ final class Shell {
         backdrop.makeKeyAndOrderFront(nil)
     }
 
+    /// App Clan is about to become the active app because of something on the desktop in use. AppKit
+    /// then brings the app's ordinary windows to the front, and for an empty group on another desktop
+    /// macOS would go there. It leaves transient windows alone, so the group is one until that is over.
+    func stayBehind() {
+        guard alone, let home = Desktop.of(backdrop.windowNumber) else { return }
+        let showing = Desktop.showing
+        guard !showing.isEmpty, !showing.contains(home) else { return }
+        setStaysBehind(true)
+        let id = stayID
+        // AppKit does it within about 0.2 s.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            if let self, id == self.stayID { self.setStaysBehind(false) }
+        }
+    }
+
+    private func setStaysBehind(_ on: Bool) {
+        stayID += 1
+        for p in [backdrop, bar] + cornerPanels { p.staysBehind = on }
+    }
+
     /// Puts the panels on the member window's desktop. When App Clan is the active app on the desktop
     /// the user goes to (an empty group is there), macOS takes the transient panels of all other
     /// groups along. Hiding and showing them on the way back would be seen as a flicker.
@@ -335,6 +360,7 @@ final class Shell {
     /// front. An empty group the user has just moved there (in Mission Control) was never used on
     /// that desktop and would vanish under that app, so the first time it is brought up here.
     private func arrived() {
+        setStaysBehind(false)
         guard alone else { return gather() }
         guard backdrop.isOnActiveSpace, let now = Desktop.of(backdrop.windowNumber) else { return }
         defer { desktop = now }
@@ -418,7 +444,7 @@ final class Shell {
     }
 
     /// On a desktop that is showing now, on whichever display.
-    private var isShown: Bool {
+    var isShown: Bool {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         return list.contains { $0[kCGWindowNumber as String] as? Int == bar.windowNumber }
     }

@@ -26,6 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return false
     }
 
+    func applicationWillBecomeActive(_ n: Notification) { groups?.keepDesktop() }
+
     func applicationDidBecomeActive(_ n: Notification) {
         DispatchQueue.main.async {
             self.groups?.all.filter(\.isOpen).forEach { $0.clan.fixStacking() }

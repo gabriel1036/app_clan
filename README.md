@@ -66,11 +66,11 @@ Nhóm trống vừa được kéo sang Desktop khác cũng được đưa lên t
 
 Mỗi nhóm có cửa sổ riêng, mở được nhiều nhóm một lúc.
 
-- **Mở nhóm mới:** bấm **+** → **Cửa sổ nhóm mới**, hoặc bấm chuột phải vào icon App Clan trên Dock.
-- **Đóng cửa sổ:** bấm **+** → **Đóng cửa sổ nhóm này**. App trong nhóm được hiện lại, danh sách vẫn được giữ; mở lại từ
-  menu **+** hoặc Dock. Nhóm trống thì bị xoá luôn khi đóng.
-- **Xoá hẳn nhóm:** bấm **+** → **Xoá nhóm này…**
-- ⌃⌥1…⌃⌥9 áp dụng cho nhóm dùng gần nhất.
+- **Mở nhóm mới:** bấm **⋯** → **Cửa sổ nhóm mới**, hoặc bấm chuột phải vào icon App Clan trên Dock.
+- **Đóng cửa sổ:** bấm **⋯** → **Đóng cửa sổ nhóm này**. App trong nhóm được hiện lại, danh sách vẫn được giữ; mở lại từ
+  menu **⋯** hoặc Dock. Nhóm trống thì bị xoá luôn khi đóng.
+- **Xoá hẳn nhóm:** bấm **⋯** → **Xoá nhóm này…**
+- ⌃⌥1…⌃⌥9 áp dụng cho nhóm dùng gần nhất, ưu tiên nhóm trên Desktop đang xem.
 - Mỗi app, cùng mọi cửa sổ của nó, chỉ thuộc một nhóm. Thêm app đang ở nhóm khác thì app chuyển sang nhóm này.
 
 Khi thoát App Clan, mọi app trong nhóm được hiện lại. Nếu App Clan bị crash hoặc bị tắt đột ngột, các app nó đã ẩn được

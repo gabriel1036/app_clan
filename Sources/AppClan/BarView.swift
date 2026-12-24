@@ -25,7 +25,14 @@ struct BarView: View {
                 .buttonStyle(.plain)
                 .help("Cho App Clan xếp cửa sổ của các app có hình ổ khoá")
             }
-            AddMenu(clan: clan, groups: groups).padding(.bottom, 14)
+            // One capsule for both, like grouped buttons in the toolbars of Finder and Mail.
+            HStack(spacing: 0) {
+                AddMenu(clan: clan, groups: groups)
+                MoreMenu(clan: clan, groups: groups)
+            }
+            .padding(2)
+            .background(.primary.opacity(0.07), in: Capsule())
+            .padding(.bottom, 12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
@@ -155,6 +162,7 @@ private extension MemberButton {
     }
 }
 
+/// Adds apps, or further windows of them, to the list.
 private struct AddMenu: View {
     @ObservedObject var clan: Clan
     @ObservedObject var groups: Groups
@@ -176,11 +184,34 @@ private struct AddMenu: View {
                 }
             }
             Button("Chọn app khác…", action: choose)
-            if !clan.canReadDock {
-                Divider()
-                Button("Bật số chưa đọc (cần quyền với Dock)") { AX.canControl([AX.dockID], ask: true) }
-            }
-            Divider()
+        } label: { Image(systemName: "plus") }
+            .menuStyle(.button).buttonStyle(BarButtonStyle()).menuIndicator(.hidden).fixedSize()
+            .help("Thêm app vào nhóm")
+            .accessibilityLabel("Thêm app vào nhóm")
+    }
+
+    private func label(_ app: NSRunningApplication) -> String {
+        let name = app.localizedName ?? "?"
+        let elsewhere = app.bundleIdentifier.flatMap { groups.owner(of: $0, besides: clan) } != nil
+        return elsewhere ? "\(name) (chuyển từ nhóm khác)" : name
+    }
+
+    private func choose() {
+        NSApp.activate()
+        let p = NSOpenPanel()
+        p.directoryURL = URL(fileURLWithPath: "/Applications")
+        p.allowedContentTypes = [.applicationBundle]
+        p.allowsMultipleSelection = true
+        p.begin { if $0 == .OK { p.urls.forEach(clan.add) } }
+    }
+}
+
+/// Everything about the group itself and its window.
+private struct MoreMenu: View {
+    @ObservedObject var clan: Clan
+    @ObservedObject var groups: Groups
+    var body: some View {
+        Menu {
             Button("Cửa sổ nhóm mới") { later { groups.new() } }
             let closed = groups.all.filter { !$0.isOpen }
             if !closed.isEmpty {
@@ -192,15 +223,14 @@ private struct AddMenu: View {
                 Button("Đóng cửa sổ nhóm này") { later { groups.close(g) } }
                 Button("Xoá nhóm này…") { later { confirmDelete(g) } }
             }
-        } label: { Image(systemName: "plus").font(.system(size: 16, weight: .medium)) }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .help("Thêm app, mở hoặc đóng cửa sổ nhóm")
-    }
-
-    private func label(_ app: NSRunningApplication) -> String {
-        let name = app.localizedName ?? "?"
-        let elsewhere = app.bundleIdentifier.flatMap { groups.owner(of: $0, besides: clan) } != nil
-        return elsewhere ? "\(name) (chuyển từ nhóm khác)" : name
+            if !clan.canReadDock {
+                Divider()
+                Button("Bật số chưa đọc (cần quyền với Dock)") { AX.canControl([AX.dockID], ask: true) }
+            }
+        } label: { Image(systemName: "ellipsis") }
+            .menuStyle(.button).buttonStyle(BarButtonStyle()).menuIndicator(.hidden).fixedSize()
+            .help("Mở, đóng hoặc xoá nhóm")
+            .accessibilityLabel("Chức năng khác của nhóm")
     }
 
     /// After the menu is done: closing takes away the view the menu belongs to.
@@ -217,15 +247,6 @@ private struct AddMenu: View {
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
         groups.delete(g)
-    }
-
-    private func choose() {
-        NSApp.activate()
-        let p = NSOpenPanel()
-        p.directoryURL = URL(fileURLWithPath: "/Applications")
-        p.allowedContentTypes = [.applicationBundle]
-        p.allowsMultipleSelection = true
-        p.begin { if $0 == .OK { p.urls.forEach(clan.add) } }
     }
 }
 

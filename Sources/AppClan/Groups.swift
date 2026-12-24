@@ -61,8 +61,21 @@ final class Groups: ObservableObject {
         }
     }
 
-    /// The open group used most recently; keyboard shortcuts go to it.
-    var current: Group? { lastUsed.flatMap { $0.isOpen ? $0 : nil } ?? all.first(where: \.isOpen) }
+    /// The open group used most recently; keyboard shortcuts go to it. One on a desktop showing now
+    /// comes first, or macOS would leave the desktop the user is working on.
+    var current: Group? {
+        let open = all.filter(\.isOpen)
+        let last = open.first { $0 === lastUsed }
+        guard open.count > 1, last?.shell?.isShown != true else { return last ?? open.first }
+        return open.first { $0.shell?.isShown == true } ?? last ?? open.first
+    }
+
+    /// Before App Clan becomes the active app: groups on other desktops must not pull the user there.
+    /// With no group on the desktop in use, going to one is what the user wants.
+    func keepDesktop() {
+        let shells = all.compactMap(\.shell)
+        if shells.contains(where: \.isShown) { shells.forEach { $0.stayBehind() } }
+    }
 
     func group(of clan: Clan) -> Group? { all.first { $0.clan === clan } }
 
