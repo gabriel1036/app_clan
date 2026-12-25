@@ -10,6 +10,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp .build/release/AppClan "$app/Contents/MacOS/"
 cp Resources/Info.plist "$app/Contents/"
 cp Resources/AppIcon.icns "$app/Contents/Resources/"
+cp -R Resources/*.lproj "$app/Contents/Resources/"
 name="${APPCLAN_SIGN_IDENTITY:-App Clan Local Signing}"
 identity=$(security find-identity -p codesigning | awk -v n="\"$name\"" 'index($0, n) { print $2; exit }')
 codesign --force --sign "${identity:--}" "$app"

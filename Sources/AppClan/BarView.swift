@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct BarView: View {
     @ObservedObject var clan: Clan
     let groups: Groups
+    @ObservedObject var reorder: Reorder
     @State private var dropping = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -12,27 +13,41 @@ struct BarView: View {
         VStack(spacing: 0) {
             ViewThatFits(in: .vertical) {
                 members
-                ScrollView(showsIndicators: false) { members }
+                ScrollViewReader { list in
+                    ScrollView(showsIndicators: false) { members }
+                        // A new app is as a rule the last one: show it right above the add button.
+                        .onChange(of: clan.state.members.map(\.id)) { old, new in
+                            if let added = new.first(where: { !old.contains($0) }) { list.scrollTo(added) }
+                        }
+                        .onReceive(reorder.reveal) { i in
+                            guard clan.state.members.indices.contains(i) else { return }
+                            withAnimation(Reorder.animation) { list.scrollTo(clan.state.members[i].id) }
+                        }
+                }
+            }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { reorder.visible = $0 }
+            // The place the next app will take. Outside the scrolling list, so it is always in reach.
+            AddMenu(clan: clan, groups: groups)
+                .padding(.top, clan.state.members.isEmpty ? 0 : MemberButton.spacing)
+            if clan.state.members.isEmpty {
+                Text("or\ndrag apps\nhere").font(.system(size: 9)).multilineTextAlignment(.center).fixedSize()
+                    .foregroundStyle(.secondary).allowsHitTesting(false)
             }
             Spacer(minLength: 8)
             if !clan.lockedIDs.isEmpty {
                 Button { AX.canControl(clan.lockedApps, ask: true) } label: {
                     VStack(spacing: 2) {
                         Image(systemName: "lock.trianglebadge.exclamationmark").font(.system(size: 17))
-                        Text("Cấp quyền").font(.system(size: 9)).fixedSize()
+                        Text("Allow").font(.system(size: 9)).fixedSize()
                     }.foregroundStyle(.orange).frame(width: Layout.barWidth, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Cho App Clan xếp cửa sổ của các app có hình ổ khoá")
+                .help("Let App Clan arrange the windows of the apps with a lock")
             }
-            // One capsule for both, like grouped buttons in the toolbars of Finder and Mail.
-            VStack(spacing: 0) {
-                AddMenu(clan: clan, groups: groups)
-                MoreMenu(clan: clan, groups: groups)
-            }
-            .padding(2)
-            .background(.primary.opacity(0.07), in: Capsule())
-            .padding(.bottom, 12)
+            MoreMenu(clan: clan, groups: groups)
+                .padding(2)
+                .background(.primary.opacity(0.07), in: Circle())
+                .padding(.bottom, 12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
@@ -55,17 +70,17 @@ struct BarView: View {
     private var members: some View {
         VStack(spacing: MemberButton.spacing) {
             ForEach(Array(clan.state.members.enumerated()), id: \.element.id) { i, m in
+                let lifted = reorder.held && reorder.id == m.id
                 MemberButton(clan: clan, member: m, index: i)
-            }
-            if clan.state.members.isEmpty {
-                VStack(spacing: 6) {
-                    Image(systemName: "square.and.arrow.down").font(.system(size: 20))
-                    Text("Kéo app\nvào đây").font(.system(size: 10)).multilineTextAlignment(.center)
-                }.foregroundStyle(.secondary).padding(.top, 20).allowsHitTesting(false)
+                    .scaleEffect(lifted ? 1.12 : 1)
+                    .shadow(color: .black.opacity(lifted ? 0.3 : 0), radius: 5, y: 2)
+                    .modifier(Shift(y: reorder.shift(i, id: m.id), instant: lifted))
+                    .zIndex(reorder.id == m.id ? 1 : 0)
             }
         }
         .frame(maxWidth: .infinity)
         .overlay(alignment: .topTrailing) { marker }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { reorder.list = $0 }
         .padding(.top, 12)
     }
 }
@@ -76,18 +91,27 @@ private extension BarView {
     @ViewBuilder var marker: some View {
         if let i = clan.state.members.firstIndex(where: { $0.id == clan.activeID }) {
             Capsule().fill(Color.accentColor).frame(width: 4, height: 28).padding(.trailing, 3)
-                .offset(y: CGFloat(i) * (MemberButton.height + MemberButton.spacing) + (MemberButton.height - 28) / 2)
-                .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: i)
+                .offset(y: CGFloat(i) * Reorder.step + (MemberButton.height - 28) / 2)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: clan.activeID)
+                .modifier(Shift(y: reorder.shift(i, id: clan.activeID ?? ""), instant: reorder.held && reorder.id == clan.activeID))
                 .allowsHitTesting(false)
         }
     }
 }
 
-private struct MemberButton: View {
+/// `instant`: under the mouse, which no animation may lag behind.
+private struct Shift: ViewModifier {
+    let y: CGFloat, instant: Bool
+    func body(content: Content) -> some View {
+        content.offset(y: y).transaction(value: y) { if instant { $0.animation = nil } }
+    }
+}
+
+struct MemberButton: View {
     @ObservedObject var clan: Clan
     let member: Member
     let index: Int
-    static let height: CGFloat = 50, spacing: CGFloat = 4
+    static let height: CGFloat = 50, spacing: CGFloat = 4, icon: CGFloat = 34
     private var fullName: String {
         let window = member.title.flatMap { $0.isEmpty ? nil : $0 }
         let own = [member.customName, member.name].compactMap { $0 }.joined(separator: " – ")
@@ -99,7 +123,7 @@ private struct MemberButton: View {
             let caption = clan.caption(member)
             VStack(spacing: 1) {
                 Image(nsImage: NSWorkspace.shared.icon(forFile: member.path))
-                    .resizable().frame(width: 34, height: 34)
+                    .resizable().frame(width: Self.icon, height: Self.icon)
                 if let caption {
                     Text(caption).font(.system(size: 10)).lineLimit(1).truncationMode(.tail)
                         .foregroundStyle(member.id == clan.activeID ? .primary : .secondary)
@@ -126,20 +150,21 @@ private struct MemberButton: View {
         .buttonStyle(.plain)
         .help(index < 9 ? "\(fullName)  ⌃⌥\(index + 1)" : fullName)
         .accessibilityLabel(fullName)
+        // Dragging is out of reach for VoiceOver.
+        .accessibilityAction(named: "Move Up") { clan.move(member.id, by: -1) }
+        .accessibilityAction(named: "Move Down") { clan.move(member.id, by: 1) }
         .contextMenu {
-            Button("Đổi tên…") { RunLoop.main.perform(rename) }
+            Button("Rename…") { RunLoop.main.perform(rename) }
             Divider()
-            Button("Đưa lên") { clan.move(member.id, by: -1) }
-            Button("Đưa xuống") { clan.move(member.id, by: 1) }
             let more = clan.freeWindows.filter { $0.bundleID == member.bundleID }
             if !more.isEmpty {
-                Menu("Thêm cửa sổ khác") {
+                Menu("Add Another Window") {
                     ForEach(more) { w in Button(w.label) { clan.add(window: w) } }
                 }
             }
             Divider()
-            Button("Bỏ khỏi nhóm") { clan.remove(member.id) }
-            Button("Thoát \(member.name)") { clan.app(member.id)?.terminate() }
+            Button("Remove from Group") { clan.remove(member.id) }
+            Button("Quit \(member.name)") { clan.app(member.id)?.terminate() }
         }
     }
 }
@@ -151,18 +176,19 @@ private extension MemberButton {
         field.stringValue = member.customName ?? ""
         field.placeholderString = member.title.map { WindowTitle.short($0, app: member.name) } ?? member.name
         let alert = NSAlert()
-        alert.messageText = "Đặt tên cho \(clan.caption(member) ?? member.name)"
-        alert.informativeText = "Tên hiện dưới icon trong danh sách. Để trống để dùng lại tên tự động."
+        alert.messageText = String(localized: "Name for \(clan.caption(member) ?? member.name)")
+        alert.informativeText = String(localized: "The name appears below the icon in the list. Leave it empty to use the automatic name again.")
         alert.icon = NSWorkspace.shared.icon(forFile: member.path)
         alert.accessoryView = field
-        alert.addButton(withTitle: "Lưu")
-        alert.addButton(withTitle: "Huỷ")
+        alert.addButton(withTitle: String(localized: "Save"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
         alert.window.initialFirstResponder = field
         if alert.runModal() == .alertFirstButtonReturn { clan.rename(member.id, to: field.stringValue) }
     }
 }
 
-/// Adds apps, or further windows of them, to the list.
+/// Adds apps, or further windows of them, to the list. As large as a member, so that a new app
+/// appears where this was and this moves down one place.
 private struct AddMenu: View {
     @ObservedObject var clan: Clan
     @ObservedObject var groups: Groups
@@ -173,27 +199,27 @@ private struct AddMenu: View {
                 $0.activationPolicy == .regular && $0.bundleURL != nil
                     && $0.bundleIdentifier != Bundle.main.bundleIdentifier && !ids.contains($0.bundleIdentifier ?? "")
             }
-            Section("Đang chạy") {
+            Section("Running") {
                 ForEach(running, id: \.processIdentifier) { app in
                     Button(label(app)) { clan.add(url: app.bundleURL!) }
                 }
             }
             if !clan.freeWindows.isEmpty {
-                Section("Cửa sổ khác của app trong nhóm") {
+                Section("Other Windows of Apps in the Group") {
                     ForEach(clan.freeWindows) { w in Button("\(w.app): \(w.label)") { clan.add(window: w) } }
                 }
             }
-            Button("Chọn app khác…", action: choose)
+            Button("Choose Another App…", action: choose)
         } label: { Image(systemName: "plus") }
-            .menuStyle(.button).buttonStyle(BarButtonStyle()).menuIndicator(.hidden).fixedSize()
-            .help("Thêm app vào nhóm")
-            .accessibilityLabel("Thêm app vào nhóm")
+            .menuStyle(.button).buttonStyle(AddButtonStyle(icon: MemberButton.icon, height: MemberButton.height)).menuIndicator(.hidden).fixedSize()
+            .help("Add an app to the group")
+            .accessibilityLabel("Add an app to the group")
     }
 
     private func label(_ app: NSRunningApplication) -> String {
         let name = app.localizedName ?? "?"
         let elsewhere = app.bundleIdentifier.flatMap { groups.owner(of: $0, besides: clan) } != nil
-        return elsewhere ? "\(name) (chuyển từ nhóm khác)" : name
+        return elsewhere ? String(localized: "\(name) (move from another group)") : name
     }
 
     private func choose() {
@@ -212,25 +238,25 @@ private struct MoreMenu: View {
     @ObservedObject var groups: Groups
     var body: some View {
         Menu {
-            Button("Cửa sổ nhóm mới") { later { groups.new() } }
+            Button("New Group Window") { later { groups.new() } }
             let closed = groups.all.filter { !$0.isOpen }
             if !closed.isEmpty {
-                Menu("Mở lại nhóm") {
+                Menu("Reopen Group") {
                     ForEach(closed) { g in Button(g.clan.state.title) { later { groups.show(g) } } }
                 }
             }
             if let g = groups.group(of: clan) {
-                Button("Đóng cửa sổ nhóm này") { later { groups.close(g) } }
-                Button("Xoá nhóm này…") { later { confirmDelete(g) } }
+                Button("Close This Group Window") { later { groups.close(g) } }
+                Button("Delete This Group…") { later { confirmDelete(g) } }
             }
             if !clan.canReadDock {
                 Divider()
-                Button("Bật số chưa đọc (cần quyền với Dock)") { AX.canControl([AX.dockID], ask: true) }
+                Button("Show Unread Counts (needs permission for the Dock)") { AX.canControl([AX.dockID], ask: true) }
             }
         } label: { Image(systemName: "ellipsis") }
             .menuStyle(.button).buttonStyle(BarButtonStyle()).menuIndicator(.hidden).fixedSize()
-            .help("Mở, đóng hoặc xoá nhóm")
-            .accessibilityLabel("Chức năng khác của nhóm")
+            .help("Open, close or delete groups")
+            .accessibilityLabel("More group actions")
     }
 
     /// After the menu is done: closing takes away the view the menu belongs to.
@@ -240,10 +266,10 @@ private struct MoreMenu: View {
         if !g.clan.state.members.isEmpty {
             NSApp.activate()
             let alert = NSAlert()
-            alert.messageText = "Xoá nhóm “\(g.clan.state.title)”?"
-            alert.informativeText = "Các app vẫn còn trên máy và được hiện lại. Chỉ danh sách của nhóm này bị xoá, không khôi phục được."
-            alert.addButton(withTitle: "Xoá nhóm").hasDestructiveAction = true
-            alert.addButton(withTitle: "Huỷ")
+            alert.messageText = String(localized: "Delete the group “\(g.clan.state.title)”?")
+            alert.informativeText = String(localized: "The apps stay on your Mac and are shown again. Only this group’s list is deleted. This cannot be undone.")
+            alert.addButton(withTitle: String(localized: "Delete Group")).hasDestructiveAction = true
+            alert.addButton(withTitle: String(localized: "Cancel"))
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
         groups.delete(g)

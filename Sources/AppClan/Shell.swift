@@ -47,7 +47,7 @@ enum ShellStyle {
 /// Behind the app list and the member window: casts the group's shadow on the left and fills the
 /// empty place while no member is shown.
 final class BackdropView: ShellDragView {
-    private let label = NSTextField(labelWithString: "App bạn chọn sẽ hiện ở đây")
+    private let label = NSTextField(labelWithString: String(localized: "The app you choose appears here"))
     var occupied = false { didSet { label.isHidden = occupied; needsDisplay = true } }
     /// What stands in the empty place.
     var hint: (image: Any?, frame: NSRect) { (label.picture(), label.frame) }
@@ -146,9 +146,13 @@ private final class ShellPanel: NSPanel {
     var staysBehind = false { didSet { if staysBehind != oldValue { updateBehavior() } } }
     var becameKey: (() -> Void)?
     /// Set for the app list and the backdrop. Called with the press once the mouse moves on; true when
-    /// the group is dragged from there. The icons leave little empty space to hold, so this works on
-    /// them as well; a press that stays in place is still a click.
+    /// the group is dragged from there. Not asked for a press on an icon that `reorder` can move. A
+    /// press that stays in place is still a click.
     var startDrag: ((NSEvent) -> Bool)?
+    /// Set for the app list: dragging an icon moves it within the list instead.
+    var reorder: Reorder?
+    private var hold: Timer?
+    private var lifted = false
     /// Called ahead of every press there, before an icon shows it.
     var willPress: (() -> Void)?
     /// Called when macOS has moved the panel, also for a move of our own.
@@ -179,15 +183,37 @@ private final class ShellPanel: NSPanel {
             case .leftMouseDown:
                 (pressed, dragged) = ((e, NSEvent.mouseLocation), false)
                 willPress?()
+                startHold(e)
             case .leftMouseUp:
                 pressed = nil
+                hold?.invalidate()
+                // Not moved: still a click.
+                if lifted { lifted = false; reorder?.drop(cancelled: !dragged) }
                 if dragged { (dragged, unreleased) = (false, nil); return }
             case .leftMouseDragged:
+                if lifted {
+                    if !dragged {
+                        guard let from = pressed?.event.locationInWindow,
+                              hypot(e.locationInWindow.x - from.x, e.locationInWindow.y - from.y) > 4 else { return }
+                        (pressed, dragged) = (nil, true)
+                        releaseOutside(after: e)
+                    }
+                    reorder?.drag(to: inList(e))
+                    return
+                }
                 if dragged { return }
                 guard let press = pressed else { break }
                 let now = NSEvent.mouseLocation
                 guard hypot(now.x - press.at.x, now.y - press.at.y) > 4 else { return }
                 pressed = nil
+                hold?.invalidate()
+                // Moved before the icon lifted by itself: the icon goes along all the same.
+                if let reorder, reorder.lift(at: inList(press.event)) {
+                    (lifted, dragged) = (true, true)
+                    releaseOutside(after: e)
+                    reorder.drag(to: inList(e))
+                    return
+                }
                 guard startDrag?(press.event) == true else { break }
                 // For the icon the press ends here, away from it, so it does not count as a click.
                 dragged = true
@@ -199,6 +225,21 @@ private final class ShellPanel: NSPanel {
         if e.type == .leftMouseDown { unreleased = e } else if e.type == .leftMouseUp { unreleased = nil }
         super.sendEvent(e)
     }
+
+    private func startHold(_ e: NSEvent) {
+        hold?.invalidate()
+        if lifted { lifted = false; reorder?.drop(cancelled: true) } // its release never came
+        guard let reorder, !e.modifierFlags.contains(.control) else { return } // ⌃ click opens the menu
+        let p = inList(e)
+        let t = Timer(timeInterval: Reorder.holdTime, repeats: false) { [weak self] _ in
+            guard let self, self.pressed != nil else { return }
+            self.lifted = reorder.lift(at: p)
+        }
+        hold = t
+        RunLoop.main.add(t, forMode: .common)
+    }
+
+    private func inList(_ e: NSEvent) -> CGPoint { CGPoint(x: e.locationInWindow.x, y: frame.height - e.locationInWindow.y) }
 
     /// The + and ⋯ menus take the release of the mouse for themselves. SwiftUI would go on waiting
     /// for it and open no context menu on any icon from then on, so it is told afterwards.
@@ -312,10 +353,12 @@ final class Shell {
     static var calm: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     init(clan: Clan, groups: Groups) {
-        barView = BarHost(rootView: BarView(clan: clan, groups: groups))
+        let reorder = Reorder(clan: clan)
+        barView = BarHost(rootView: BarView(clan: clan, groups: groups, reorder: reorder))
         barView.sizingOptions = [] // the size comes from the member window, not from the content
         backdropView = BackdropView(clan: clan)
         bar = ShellPanel(content: barView)
+        bar.reorder = reorder
         backdrop = ShellPanel(content: backdropView, shadow: true, activating: true)
         cornerPanels = corners.map { ShellPanel(content: $0, clickThrough: true) }
         coverPanel = ShellPanel(content: coverView, clickThrough: true)

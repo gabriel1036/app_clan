@@ -13,7 +13,7 @@ final class Clan: ObservableObject {
         let id: Int
         let window: AXUIElement
         let bundleID: String, app: String, title: String
-        var label: String { title.isEmpty ? "Cửa sổ không tên" : title }
+        var label: String { title.isEmpty ? String(localized: "Untitled window") : title }
     }
 
     @Published private(set) var state: ClanState
@@ -1132,9 +1132,9 @@ extension Clan {
             guard let id = Bundle(path: p)?.bundleIdentifier else { continue }
             state.add(Member(bundleID: id, name: id, path: p))
         }
-        if let m = state.members.first { state.rename(m.id, to: "Công việc") }
+        if let m = state.members.first { state.rename(m.id, to: "Work") }
         if let m = state.members.last { // two windows of one app
-            state.setTitle("Danh sách việc", of: m.id)
+            state.setTitle("To-do list", of: m.id)
             state.add(Member(bundleID: m.bundleID, name: m.name, path: m.path, key: "2", title: "main.swift — app_clan"))
         }
         runningIDs = Set(state.members.dropLast().map(\.id))

@@ -31,16 +31,22 @@ App Clan cần được phép điều khiển app trong nhóm để xếp cửa 
 
 Bản build chỉ ký ad-hoc, nên sau mỗi lần build lại có thể phải cấp lại quyền.
 
+## Ngôn ngữ
+
+App Clan theo ngôn ngữ của máy: tiếng Việt nếu máy dùng tiếng Việt, còn lại là tiếng Anh. Muốn chọn riêng cho App Clan:
+System Settings → General → Language & Region → Applications. Tên menu trong tài liệu này là của bản tiếng Việt.
+
 ## Dùng
 
-- **Thêm app:** kéo app từ Finder vào thanh, hoặc bấm **+**.
+- **Thêm app:** kéo app từ Finder vào thanh, hoặc bấm ô **+** ngay dưới app cuối. App mới hiện đúng chỗ ô đó, ô **+** lùi xuống một chỗ.
 - **Chuyển app:** bấm icon, hoặc ⌃⌥1…⌃⌥9.
-- **Di chuyển cả nhóm:** kéo danh sách (chỗ trống hoặc icon), hoặc kéo chính cửa sổ app. Khi chưa hiện app nào, kéo
+- **Di chuyển cả nhóm:** kéo chỗ trống trong danh sách, hoặc kéo chính cửa sổ app. Khi chưa hiện app nào, kéo
   phần trống bên phải cũng được. Nhóm nằm yên ở chỗ bạn thả, kể cả khi khuất một phần ngoài màn hình. Thả giữa hai màn
   hình, nơi macOS chỉ hiện cửa sổ trên một màn, nhóm có thể trượt thêm một đoạn về phía màn đó.
 - **Phóng to:** double click vào header của app đang hiện. App phóng tới sát danh sách; danh sách luôn ở bên trái.
 - **Đặt tên:** bấm chuột phải vào icon → **Đổi tên…** Tên hiện dưới icon; để trống thì dùng lại tên tự động.
-- **Sắp xếp, bỏ khỏi nhóm, thoát app:** bấm chuột phải vào icon.
+- **Sắp xếp:** nhấn giữ icon rồi kéo lên hoặc xuống.
+- **Bỏ khỏi nhóm, thoát app:** bấm chuột phải vào icon.
 
 ### Nhiều cửa sổ của một app
 
@@ -101,6 +107,9 @@ Khi có app đang bị ẩn, `hidden.json` ghi lại các app đó để hiện 
 - App có kích thước tối thiểu lớn có thể không vừa đúng khung của nhóm.
 
 ## Phát triển
+
+Chữ trong code là tiếng Anh; bản dịch tiếng Việt nằm ở `Resources/vi.lproj/Localizable.strings`. Thêm chữ mới thì thêm
+cả bản dịch vào đó.
 
     swift test
     ./scripts/package.sh   # đóng gói bản tải về vào build/release/

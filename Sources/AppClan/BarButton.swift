@@ -1,7 +1,8 @@
+import AppClanCore
 import AppKit
 import SwiftUI
 
-/// A round menu button inside the capsule, lit while the pointer is over it and more so while its
+/// A round menu button, lit while the pointer is over it and more so while its
 /// menu is open.
 ///
 /// SwiftUI's own `isPressed` stays true after the menu closes, and the pointer leaving while a menu
@@ -21,6 +22,34 @@ struct BarButtonStyle: ButtonStyle {
                 .frame(width: size, height: size)
                 .background(.primary.opacity(state.menuOpen ? 0.16 : state.inside ? 0.09 : 0), in: Circle())
                 .contentShape(Circle())
+                .background { PointerWatch { state = $0 } }
+                .animation(.easeOut(duration: 0.12), value: state)
+        }
+    }
+}
+
+/// An empty place in the app list, with the size and outline of an app icon. Lit like `BarButtonStyle`.
+struct AddButtonStyle: ButtonStyle {
+    let icon: CGFloat, height: CGFloat
+    func makeBody(configuration: Configuration) -> some View {
+        Face(label: configuration.label, icon: icon, height: height)
+    }
+
+    private struct Face<Label: View>: View {
+        let label: Label
+        let icon: CGFloat, height: CGFloat
+        @State private var state = PointerWatch.State()
+
+        var body: some View {
+            // App icons leave about a tenth of their image empty on each side.
+            let shape = RoundedRectangle(cornerRadius: icon * 0.28, style: .continuous).inset(by: icon * 0.09)
+            label
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.primary.opacity(state.inside || state.menuOpen ? 0.95 : 0.6))
+                .frame(width: icon, height: icon)
+                .background(.primary.opacity(state.menuOpen ? 0.2 : state.inside ? 0.14 : 0.07), in: shape)
+                .frame(width: Layout.barWidth, height: height)
+                .contentShape(Rectangle())
                 .background { PointerWatch { state = $0 } }
                 .animation(.easeOut(duration: 0.12), value: state)
         }

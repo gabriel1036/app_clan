@@ -161,7 +161,7 @@ final class CoreTests: XCTestCase {
 
     func testTitle() {
         var s = ClanState()
-        XCTAssertEqual(s.title, "Nhóm trống")
+        XCTAssertEqual(s.title, "Empty group")
         for id in ["a", "b", "c"] { s.add(Member(bundleID: id, name: id, path: "/")) }
         XCTAssertEqual(s.title, "a, b, c")
         s.add(Member(bundleID: "d", name: "d", path: "/"))

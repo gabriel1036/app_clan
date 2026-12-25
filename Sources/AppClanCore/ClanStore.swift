@@ -33,7 +33,7 @@ public struct ClanState: Codable, Equatable {
 
     /// Groups have no name of their own; their members tell them apart.
     public var title: String {
-        guard !members.isEmpty else { return "Nhóm trống" }
+        guard !members.isEmpty else { return String(localized: "Empty group") }
         var all: [String] = []
         for m in members {
             let name = m.customName ?? m.name
