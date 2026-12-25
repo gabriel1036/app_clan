@@ -1,0 +1,41 @@
+# Builds and tests on macOS, for work done where there is no Mac (cloud sessions run on Linux).
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  # AX.swift needs the macOS 27.3 SDK.
+  DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+
+jobs:
+  test:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift test
+
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: plutil -lint Resources/Info.plist Resources/*.lproj/*.strings
+      - run: ./scripts/build.sh
+      # Drawings of the interface, light and dark, to look at without running the app.
+      - name: Snapshot
+        timeout-minutes: 2
+        run: |
+          mkdir -p snapshot
+          "build/App Clan.app/Contents/MacOS/AppClan" --snapshot "$PWD/snapshot/bar"
+          ls -l snapshot
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snapshot
+          path: snapshot
+          if-no-files-found: error
