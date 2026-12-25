@@ -83,9 +83,33 @@ enum AX {
         set(w, kAXSizeAttribute, AXValueCreate(.cgSize, &s)!)
     }
 
+    /// Every step may be drawn by the app, so only what differs is sent.
     static func setFrame(_ w: AXUIElement, _ r: CGRect) {
-        // Size first and last: macOS clamps size against the screen the window is currently on.
-        setSize(w, r.size); setOrigin(w, r.origin); setSize(w, r.size)
+        let now = frame(w)
+        guard now != r else { return }
+        withoutAnimation(w) {
+            // Position first: macOS clamps size against the screen the window is currently on.
+            if now?.origin != r.origin { setOrigin(w, r.origin) }
+            guard now?.size != r.size else { return }
+            setSize(w, r.size)
+            // Once more if the old size or place got in the way of the new one.
+            guard let f = frame(w), f != r else { return }
+            if f.size != r.size { setSize(w, r.size) }
+            if f.origin != r.origin { setOrigin(w, r.origin) }
+        }
+    }
+
+    /// Apps that were told an assistive app is at work animate every change of a window's frame.
+    /// Rectangle, yabai and AeroSpace turn that off for the moment too.
+    static func withoutAnimation(_ w: AXUIElement, _ change: () -> Void) {
+        let attr = "AXEnhancedUserInterface"
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(w, &pid) == .success else { return change() }
+        let app = app(pid)
+        guard get(app, attr) as? Bool == true else { return change() }
+        set(app, attr, kCFBooleanFalse)
+        change()
+        set(app, attr, kCFBooleanTrue)
     }
 
     static func isMinimized(_ w: AXUIElement) -> Bool { get(w, kAXMinimizedAttribute) as? Bool ?? false }

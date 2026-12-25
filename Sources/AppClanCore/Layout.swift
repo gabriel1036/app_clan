@@ -5,7 +5,7 @@ import CoreGraphics
 /// The app list and the member window share their top, bottom and the edge between them, so the
 /// group's outline is one rectangle.
 public enum Layout {
-    public static let barWidth: CGFloat = 72
+    public static let barWidth: CGFloat = 52
 
     /// Converts between Accessibility and AppKit coordinates (the conversion is its own inverse).
     public static func flip(_ r: CGRect, primaryHeight: CGFloat) -> CGRect {
@@ -24,6 +24,49 @@ public enum Layout {
         r.origin.x = min(max(r.minX, screen.minX + barWidth), screen.maxX - r.width)
         r.origin.y = min(max(r.minY, screen.minY), screen.maxY - r.height)
         return r
+    }
+
+    /// How much of the group stays on screen to take hold of.
+    public static let grip: CGFloat = 80
+
+    /// Where a window dropped at `window` may stay: partly off screen like any other, as long as the
+    /// group can be dragged back. Its top stays below the menu bar, where the title bar is in reach.
+    /// On whole points: macOS has no other places for windows, and the mouse has.
+    public static func reachable(_ window: CGRect, in screen: CGRect) -> CGRect {
+        var r = window
+        r.size.width = min(r.width, screen.width - barWidth)
+        r.size.height = min(r.height, screen.height)
+        r.origin.x = min(max(r.minX, screen.minX + grip - r.width), screen.maxX - grip + barWidth).rounded()
+        r.origin.y = min(max(r.minY, screen.minY), screen.maxY - grip).rounded()
+        return r
+    }
+
+    /// Between two displays macOS shows a window on the one with its larger part. The window's own app
+    /// counts pixels, of which a Retina display has four to a point. Where it comes to the other
+    /// display, it takes a window that was placed there for one sent away, and puts it where it once
+    /// was on the display showing it. So the window goes on towards that display until both agree.
+    public static func agreed(_ window: CGRect, screens: [(frame: CGRect, scale: CGFloat)]) -> CGRect {
+        func most(_ r: CGRect, pixels: Bool) -> Int? {
+            let parts = screens.map { s -> CGFloat in
+                let i = s.frame.intersection(r)
+                return i.isNull ? 0 : i.width * i.height * (pixels ? s.scale * s.scale : 1)
+            }
+            return parts.indices.max { parts[$0] < parts[$1] }
+        }
+        guard let home = most(window, pixels: false), let other = most(window, pixels: true), home != other else { return window }
+        let to = screens[home].frame, from = screens[other].frame
+        let x: CGFloat = to.minX >= from.maxX ? 1 : to.maxX <= from.minX ? -1 : 0
+        let y: CGFloat = x != 0 ? 0 : to.minY >= from.maxY ? 1 : -1
+        func moved(_ d: Int) -> CGRect { window.offsetBy(dx: x * CGFloat(d), dy: y * CGFloat(d)) }
+        let all = Int(x != 0 ? window.width : window.height)
+        // Some to spare, as an app may round the size it is given.
+        return moved(((0...all).first { most(moved($0), pixels: true) == home } ?? all) + 16)
+    }
+
+    /// Whether macOS or the user gave the window a new size inside the screen (zoomed, tiled to a
+    /// side), as opposed to moving it. Then the list has to find room as well.
+    public static func needsRoom(_ window: CGRect, before: CGSize, in screen: CGRect) -> Bool {
+        fills(window, screen) || (window.size != before && screen.insetBy(dx: -1, dy: -1).contains(window))
     }
 
     /// Whether a window takes up the whole screen, as after a double click on its title bar, and so
@@ -48,6 +91,18 @@ public enum Layout {
         if byUser, abs(after.width - before.width) > 1 { size.width = after.width }
         if byUser, abs(after.height - before.height) > 1 { size.height = after.height }
         return CGRect(origin: after.origin, size: size)
+    }
+
+    /// Where a window is out of sight but for a point in a corner: below a screen, where it does not
+    /// reach into another one. Preferably its own screen, or macOS makes another one the active one.
+    public static func parking(_ window: CGRect, screens: [CGRect]) -> CGPoint {
+        let size = window.size
+        func shared(_ s: CGRect) -> CGFloat { let i = s.intersection(window); return i.isNull ? 0 : i.width * i.height }
+        let spots = screens.sorted { (shared($0), $0.maxY) > (shared($1), $1.maxY) }.flatMap { s in
+            [CGPoint(x: s.maxX - 1, y: s.maxY - 1), CGPoint(x: s.minX + 1 - size.width, y: s.maxY - 1)].map { (s, $0) }
+        }
+        let free = spots.first { s, p in !screens.contains { $0 != s && $0.intersects(CGRect(origin: p, size: size)) } }
+        return (free ?? spots.first)?.1 ?? .zero
     }
 
     public static func mix(_ a: CGRect, _ b: CGRect, _ t: CGFloat) -> CGRect {

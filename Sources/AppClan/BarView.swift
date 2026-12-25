@@ -19,14 +19,14 @@ struct BarView: View {
                 Button { AX.canControl(clan.lockedApps, ask: true) } label: {
                     VStack(spacing: 2) {
                         Image(systemName: "lock.trianglebadge.exclamationmark").font(.system(size: 17))
-                        Text("Cấp quyền").font(.system(size: 10))
-                    }.foregroundStyle(.orange).frame(width: 64, height: 44).contentShape(Rectangle())
+                        Text("Cấp quyền").font(.system(size: 9)).fixedSize()
+                    }.foregroundStyle(.orange).frame(width: Layout.barWidth, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("Cho App Clan xếp cửa sổ của các app có hình ổ khoá")
             }
             // One capsule for both, like grouped buttons in the toolbars of Finder and Mail.
-            HStack(spacing: 0) {
+            VStack(spacing: 0) {
                 AddMenu(clan: clan, groups: groups)
                 MoreMenu(clan: clan, groups: groups)
             }
@@ -60,7 +60,7 @@ struct BarView: View {
             if clan.state.members.isEmpty {
                 VStack(spacing: 6) {
                     Image(systemName: "square.and.arrow.down").font(.system(size: 20))
-                    Text("Kéo app\nvào đây").font(.system(size: 11)).multilineTextAlignment(.center)
+                    Text("Kéo app\nvào đây").font(.system(size: 10)).multilineTextAlignment(.center)
                 }.foregroundStyle(.secondary).padding(.top, 20).allowsHitTesting(false)
             }
         }
@@ -99,11 +99,11 @@ private struct MemberButton: View {
             let caption = clan.caption(member)
             VStack(spacing: 1) {
                 Image(nsImage: NSWorkspace.shared.icon(forFile: member.path))
-                    .resizable().frame(width: caption == nil ? 40 : 34, height: caption == nil ? 40 : 34)
+                    .resizable().frame(width: 34, height: 34)
                 if let caption {
                     Text(caption).font(.system(size: 10)).lineLimit(1).truncationMode(.tail)
                         .foregroundStyle(member.id == clan.activeID ? .primary : .secondary)
-                        .padding(.horizontal, 6)
+                        .padding(.horizontal, 4)
                 }
             }
                 .frame(width: Layout.barWidth)
@@ -111,13 +111,13 @@ private struct MemberButton: View {
                 .overlay(alignment: .topTrailing) {
                     if let badge = clan.badges[member.id] {
                         Text(badge).font(.system(size: 10, weight: .bold)).foregroundStyle(.white).lineLimit(1)
-                            .padding(.horizontal, 5).padding(.vertical, 1).background(.red, in: Capsule()).padding(.trailing, 9)
+                            .padding(.horizontal, 5).padding(.vertical, 1).background(.red, in: Capsule()).padding(.trailing, 3)
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if clan.lockedIDs.contains(member.id) {
                         Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(.white)
-                            .padding(4).background(.orange, in: Circle()).padding(.trailing, 11)
+                            .padding(4).background(.orange, in: Circle()).padding(.trailing, 5)
                     }
                 }
                 .opacity(clan.runningIDs.contains(member.id) ? 1 : 0.5)

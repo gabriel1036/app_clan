@@ -35,7 +35,9 @@ Bản build chỉ ký ad-hoc, nên sau mỗi lần build lại có thể phải 
 
 - **Thêm app:** kéo app từ Finder vào thanh, hoặc bấm **+**.
 - **Chuyển app:** bấm icon, hoặc ⌃⌥1…⌃⌥9.
-- **Di chuyển cả nhóm:** kéo chỗ trống bất kỳ trên danh sách, hoặc kéo chính cửa sổ app.
+- **Di chuyển cả nhóm:** kéo danh sách (chỗ trống hoặc icon), hoặc kéo chính cửa sổ app. Khi chưa hiện app nào, kéo
+  phần trống bên phải cũng được. Nhóm nằm yên ở chỗ bạn thả, kể cả khi khuất một phần ngoài màn hình. Thả giữa hai màn
+  hình, nơi macOS chỉ hiện cửa sổ trên một màn, nhóm có thể trượt thêm một đoạn về phía màn đó.
 - **Phóng to:** double click vào header của app đang hiện. App phóng tới sát danh sách; danh sách luôn ở bên trái.
 - **Đặt tên:** bấm chuột phải vào icon → **Đổi tên…** Tên hiện dưới icon; để trống thì dùng lại tên tự động.
 - **Sắp xếp, bỏ khỏi nhóm, thoát app:** bấm chuột phải vào icon.

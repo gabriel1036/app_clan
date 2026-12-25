@@ -35,6 +35,10 @@ final class Clan: ObservableObject {
     /// Keeps the list above the member window whatever is clicked, or lets it go back among the
     /// normal windows, next to the given one.
     var raiseShell: ((_ on: Bool, _ window: CGWindowID?) -> Void)?
+    /// Takes the shell out of sight, or back.
+    var concealShell: ((_ on: Bool) -> Void)?
+    /// Puts panels back that are not where they belong.
+    var verifyShell: (() -> Void)?
     /// Makes the empty shell the window in use.
     var focusShell: (() -> Void)?
     var shellIsStacked: ((_ window: CGWindowID, _ order: [CGWindowID]) -> Bool)?
@@ -73,6 +77,10 @@ final class Clan: ObservableObject {
     private var windowFrame = CGRect.zero
     /// The active member's window was found and put in place (it may have been closed since).
     private var attached = false
+    /// The member's window has its size and is about to appear, so there is nothing to cover.
+    private var ready = false
+    /// Apps that take on a new size only once they are visible.
+    private var resizesLate: Set<String> = []
     /// Size of the member window when it last came to rest, and whether the user resized it since.
     private var restingSize = CGSize.zero
     private var userResized = false
@@ -81,11 +89,21 @@ final class Clan: ObservableObject {
     private var generation = 0
     /// Window notifications before this time were caused by us.
     private var ignoreUntil = Date.distantPast
-    private var pendingOrigin: CGPoint?
+    /// The user drags the group by the list, and the member window is out of sight.
+    private var dragging = false
+    /// The mouse button is still down in such a drag.
+    private var held = false
+    /// The user drags the member window, and the shell is out of sight.
+    private var concealed = false
+    /// Runs while the mouse button is down on the member window.
+    private var follower: WindowFollower?
     private var settle: DispatchWorkItem?
+    private var fitHidden: DispatchWorkItem?
     private var timer: Timer?
     private var tokens: [NSObjectProtocol] = []
     private var clicks: Any?
+    private var screens: NSObjectProtocol?
+    private var knownScreens = NSScreen.screens.map(\.frame)
     /// Until then, changes of the window belong to a double click on its header.
     private var zoomingUntil = Date.distantPast
     private var levelCheckPlanned = false
@@ -121,6 +139,10 @@ final class Clan: ObservableObject {
             // The list may still be raised from last time although another app is in front here now.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.updateLevel() }
         })
+        screens = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            // macOS moves windows off a display that is gone first.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self?.comeBackOnScreen() }
+        }
         refreshRunning()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.poll() }
         poll()
@@ -130,10 +152,13 @@ final class Clan: ObservableObject {
     func stop() {
         tokens.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         tokens = []
+        screens.map(NotificationCenter.default.removeObserver)
+        screens = nil
         clicks.map(NSEvent.removeMonitor)
         clicks = nil
         timer?.invalidate()
         timer = nil
+        fitHidden?.cancel()
         deactivate()
         showAll()
     }
@@ -154,9 +179,7 @@ final class Clan: ObservableObject {
 
     /// Where the member windows go, on whichever screen the group was last on.
     var targetFrame: CGRect {
-        let saved = state.frame
-        let screen = Self.screen(containing: saved)
-        return saved.map { Layout.fit($0, in: screen) } ?? Layout.initialWindow(in: screen)
+        state.frame.map(Self.resting) ?? Layout.initialWindow(in: Self.screen(containing: nil))
     }
 
     // MARK: Membership
@@ -242,10 +265,12 @@ final class Clan: ObservableObject {
         if state.members.indices.contains(index) { select(state.members[index].id) }
     }
 
-    /// `covered`: hide the exchange behind a short transition. Not used when macOS already
+    /// The member gets its size while it is still hidden, appears over the one shown so far, and
+    /// only then that one is hidden, so that neither the desktop nor a wrong size is seen.
+    /// `covered`: hide the exchange behind a cover if it takes long. Not used when macOS already
     /// brought the app to the front (Dock, ⌘Tab).
     func select(_ id: String, covered: Bool = true) {
-        guard let member = state.members.first(where: { $0.id == id }) else { return }
+        guard !dragging, let member = state.members.first(where: { $0.id == id }) else { return }
         used?()
         let changes = activeID != id || !attached
         // Another window of the app already on show just comes to the front.
@@ -255,24 +280,22 @@ final class Clan: ObservableObject {
         // Without the permission the app would open wherever it likes, detached from the bar.
         // Once it is granted, `poll` selects this member again.
         guard AX.canControl([member.bundleID]) else { cover?(nil); refreshAccess(); needTrust?(member); return }
-        let started = Date(), gen = generation, target = targetFrame
+        let started = Date(), gen = generation
         guard let app = app(id), !app.isTerminated else {
             // No cover: a launching app may first show a login or update window.
             cover?(nil)
-            placeShell?(target, false, true)
+            placeShell?(targetFrame, false, true)
             stackShell?(nil)
             open(member)
-            return attach(member, gen, target, started, tries: 60, reopened: true)
+            return attach(member, gen, started, tries: 60, reopened: true)
         }
-        let show = {
-            self.raiseShell?(true, nil) // before the window appears, or its shadow falls on the list
-            self.unhide(app)
-            self.attach(member, gen, target, started, tries: 60, reopened: false)
-        }
-        guard covered, changes, !sameApp, let cover else { return show() }
-        cover(member)
-        DispatchQueue.main.asyncAfter(deadline: .now() + Shell.coverDelay) {
-            if gen == self.generation { show() }
+        let mayCover = covered && changes && !sameApp
+        cover?(nil) // left from a switch this one interrupts
+        raiseShell?(true, nil) // before the window appears, or its shadow falls on the list
+        attach(member, gen, started, tries: 60, reopened: false, mayCover: mayCover)
+        guard mayCover else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Shell.coverAfter) {
+            if gen == self.generation, !self.ready, !self.attached { self.cover?(member) }
         }
     }
 
@@ -293,20 +316,23 @@ final class Clan: ObservableObject {
     }
 
     /// Finds the member's window (it may still be launching), puts it in place and shows it.
-    private func attach(_ member: Member, _ gen: Int, _ target: CGRect, _ started: Date, tries: Int, reopened: Bool) {
+    private func attach(_ member: Member, _ gen: Int, _ started: Date, tries: Int, reopened: Bool, mayCover: Bool = false) {
         guard gen == generation else { return }
         guard tries > 0 else {
             log.notice("no window found for \(member.bundleID, privacy: .public)")
             raiseShell?(false, nil)
             return
         }
+        // While the user drags the group its place is not known yet; that is not the app's fault.
+        let left = dragging ? tries : tries - 1
         let retry = { (reopened: Bool) in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                self.attach(member, gen, target, started, tries: tries - 1, reopened: reopened)
+                self.attach(member, gen, started, tries: left, reopened: reopened, mayCover: mayCover)
             }
         }
-        guard let app = app(member.id) else { return retry(reopened) }
-        let pid = app.processIdentifier
+        guard !dragging, let app = app(member.id) else { return retry(reopened) }
+        let pid = app.processIdentifier, concealed = app.isHidden
+        let coverFirst = mayCover && concealed && resizesLate.contains(member.bundleID)
         let others = siblings(of: member), several = !others.isEmpty
         let own = bound[member.id], title = self.member(member.id)?.title
         let taken = others.compactMap { bound[$0.id] }
@@ -318,6 +344,10 @@ final class Clan: ObservableObject {
                 let live = several && taken.contains { !AX.isGone($0) }
                 DispatchQueue.main.async {
                     guard gen == self.generation else { return }
+                    if concealed { // perhaps the app only tells once it is visible
+                        self.unhide(app)
+                        return retry(reopened)
+                    }
                     if live, !reopened {
                         self.bound[member.id] = nil
                         if let next = others.first(where: { self.bound[$0.id] != nil }) { self.select(next.id) }
@@ -331,17 +361,36 @@ final class Clan: ObservableObject {
                 }
                 return
             }
-            let full = AX.isFullScreen(w)
-            AX.set(w, kAXMinimizedAttribute, kCFBooleanFalse)
+            let full = AX.isFullScreen(w), target = DispatchQueue.main.sync { self.targetFrame }
             if !full {
                 AX.setFrame(w, target)
-                self.bringToCurrentDesktop(w, pid, target)
                 Self.align(taken, to: target)
+            }
+            let early = AX.frame(w)?.size
+            if coverFirst {
+                DispatchQueue.main.sync { if gen == self.generation { self.cover?(member) } }
+                usleep(UInt32(Shell.coverDelay * 1_000_000))
+            }
+            // Another member may have been chosen meanwhile; then this one stays hidden.
+            let goOn = DispatchQueue.main.sync { () -> Bool in
+                guard gen == self.generation else { return false }
+                self.ready = true
+                self.unhide(app)
+                return true
+            }
+            guard goOn else { return }
+            if AX.isMinimized(w) { AX.set(w, kAXMinimizedAttribute, kCFBooleanFalse) }
+            var late = false
+            if !full {
+                AX.setFrame(w, target)
+                self.bringToCurrentDesktop(w, pid, target) // also waits until the window is on screen
+                Self.align(taken, to: target)
+                late = concealed && AX.frame(w)?.size != early
             }
             AXUIElementPerformAction(w, kAXRaiseAction as CFString)
             AX.set(w, kAXMainAttribute, kCFBooleanTrue)
             AX.set(AX.app(pid), kAXFrontmostAttribute, kCFBooleanTrue)
-            let actual = full ? AX.frame(w) : self.keepOnScreen(w)
+            let actual = full ? AX.frame(w) : self.keepOnScreen(w, asked: target)
             if !full, let actual, actual != target { Self.align(taken, to: actual) }
             DispatchQueue.main.async {
                 guard gen == self.generation else { return }
@@ -350,10 +399,12 @@ final class Clan: ObservableObject {
                 self.lastShown[member.bundleID] = member.id
                 self.attached = true
                 self.ignoreUntil = Date() + 0.4
-                if !full, let actual { self.place(actual, animated: true); self.restingSize = actual.size }
-                self.cover?(nil)
+                if late { self.resizesLate.insert(member.bundleID) } else if concealed { self.resizesLate.remove(member.bundleID) }
+                if !full, let actual { self.restingSize = actual.size; self.place(actual) }
                 self.hideOthers()
+                self.cover?(nil)
                 self.restack()
+                if self.held { self.parkMember() } // the drag has begun meanwhile
                 if several { // the raised window may not be in front of its siblings yet
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { if gen == self.generation { self.restack() } }
                 }
@@ -361,7 +412,7 @@ final class Clan: ObservableObject {
                 self.refreshWindows()
                 self.sync(pid) // some apps restore their own size right after being shown
                 let ms = Int(Date().timeIntervalSince(started) * 1000)
-                self.log.notice("switched to \(member.bundleID, privacy: .public) in \(ms) ms, exact fit: \(actual == target), full screen: \(full)")
+                self.log.notice("switched to \(member.bundleID, privacy: .public) in \(ms) ms, exact fit: \(actual == target), sized while hidden: \(concealed && !late), full screen: \(full)")
             }
         }
     }
@@ -380,7 +431,7 @@ final class Clan: ObservableObject {
 
     /// Lays the app's other windows exactly behind the shown one. Runs on `queue`.
     private static func align(_ windows: [AXUIElement], to f: CGRect) {
-        for w in windows where !AX.isFullScreen(w) && !AX.isMinimized(w) && AX.frame(w) != f { AX.setFrame(w, f) }
+        for w in windows where !AX.isFullScreen(w) && !AX.isMinimized(w) { AX.setFrame(w, f) }
     }
 
     private func bind(_ id: String, to w: AXUIElement) {
@@ -415,8 +466,8 @@ final class Clan: ObservableObject {
 
     /// Whether the window is on a desktop that is showing now. A window that was hidden or
     /// minimized takes a moment to appear, so this waits for a clear answer.
-    private func isShown(_ w: AXUIElement, _ pid: pid_t) -> Bool {
-        for _ in 0..<40 {
+    private func isShown(_ w: AXUIElement, _ pid: pid_t, tries: Int = 40) -> Bool {
+        for _ in 0..<tries {
             if let f = AX.frame(w), Self.windowNumber(pid: pid, frame: f) != nil { return true }
             usleep(15_000)
         }
@@ -432,22 +483,28 @@ final class Clan: ObservableObject {
         placeShell?(besideList, true, animated)
     }
 
-    /// Where the shell takes the member window to be. The list never leaves the screen, even when
-    /// the window fills it; only while the user drags the group it follows the mouse anywhere.
+    /// Where the shell takes the member window to be. The list goes where the user moves the group,
+    /// but stays on screen when the window was zoomed or tiled and leaves no room for it.
     private var besideList: CGRect {
         let screen = Self.screen(containing: windowFrame)
         if NSEvent.pressedMouseButtons & 1 != 0, !Layout.fills(windowFrame, screen) { return windowFrame }
+        guard Layout.needsRoom(windowFrame, before: restingSize, in: screen) else { return windowFrame }
         return Layout.besideList(windowFrame, in: screen)
     }
 
-    /// A window with a large minimum size may reach past the screen's edge. Runs on `queue`.
-    private func keepOnScreen(_ w: AXUIElement) -> CGRect? {
+    /// Makes room for the list, and keeps the group within reach. `asked`: the frame the window was
+    /// just given; one with a large minimum size may reach past the screen's edge. Runs on `queue`.
+    private func keepOnScreen(_ w: AXUIElement, asked: CGRect? = nil) -> CGRect? {
         guard let f = AX.frame(w) else { return nil }
         let (fitted, slides) = DispatchQueue.main.sync { () -> (CGRect, Bool) in
             let screen = Self.screen(containing: f)
-            let slides = self.attached && Layout.fills(f, screen) && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            let fits = if let asked { f.size != asked.size && Layout.fit(asked, in: screen) == asked }
+                else { Layout.needsRoom(f, before: self.restingSize, in: screen) }
+            let fitted = fits ? Layout.fit(f, in: screen) : Self.resting(f)
+            let slides = self.attached && fitted != f && (asked == nil || Layout.fills(f, screen)) && !Shell.calm
             if slides { self.ignoreUntil = Date() + 0.5 }
-            return (Layout.fit(f, in: screen), slides)
+            if slides, asked == nil { self.place(fitted, animated: true) } // side by side with the window
+            return (fitted, slides)
         }
         guard fitted != f else { return f }
         if slides { Self.slide(w, from: f, to: fitted) }
@@ -455,17 +512,19 @@ final class Clan: ObservableObject {
         return AX.frame(w)
     }
 
-    /// Eases a zoomed window out from under the list. Goes by the clock, so that an app that is
+    /// Eases a window to where the group fits, in step with the shell. Goes by the clock, so that an app that is
     /// slow to resize takes fewer steps rather than longer. Runs on `queue`.
     private static func slide(_ w: AXUIElement, from: CGRect, to: CGRect) {
-        let start = Date(), time = 0.16
-        while true {
-            let x = Date().timeIntervalSince(start) / time
-            guard x < 1 else { return }
-            let f = Layout.mix(from, to, 1 - pow(1 - x, 3))
-            AX.setSize(w, f.size)
-            AX.setOrigin(w, f.origin)
-            usleep(8_000)
+        let start = Date(), time = Shell.glideTime
+        AX.withoutAnimation(w) {
+            while true {
+                let x = Date().timeIntervalSince(start) / time
+                guard x < 1 else { return }
+                let f = Layout.mix(from, to, 1 - pow(1 - x, 3))
+                if from.size != to.size { AX.setSize(w, f.size) }
+                AX.setOrigin(w, f.origin)
+                usleep(8_000)
+            }
         }
     }
 
@@ -505,8 +564,10 @@ final class Clan: ObservableObject {
     private func deactivate() {
         generation += 1
         settle?.cancel()
-        activeID = nil; window = nil; observer = nil; pendingOrigin = nil
-        attached = false; userResized = false; lastMain = nil
+        settle = nil
+        activeID = nil; window = nil; observer = nil
+        follower?.stop(); follower = nil; dragging = false; conceal(false)
+        attached = false; ready = false; userResized = false; lastMain = nil
     }
 
     private func hideOthers() {
@@ -516,6 +577,31 @@ final class Clan: ObservableObject {
             note { try hidden.insert(m.bundleID, pid: a.processIdentifier) }
             a.hide()
         }
+        fitHiddenSoon()
+    }
+
+    /// Gives the hidden members the group's place ahead of time, so that they appear right even
+    /// when macOS shows them before we are told (Dock, ⌘Tab).
+    private func fitHiddenSoon() {
+        fitHidden?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let target = self.targetFrame, active = self.activeID.flatMap(self.member)?.bundleID
+            let waiting = self.state.members.compactMap { m -> (AXUIElement, NSRunningApplication)? in
+                guard m.bundleID != active, !self.lockedIDs.contains(m.id), let w = self.bound[m.id] ?? self.expected[m.id],
+                      let a = self.app(m.id), a.isHidden else { return nil }
+                return (w, a)
+            }
+            // Apart from `queue`: a slow app must not hold up switching.
+            self.scanQueue.async {
+                for (w, app) in waiting {
+                    let still = DispatchQueue.main.sync { app.isHidden && self.targetFrame == target }
+                    if still { Self.align([w], to: target) }
+                }
+            }
+        }
+        fitHidden = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work) // hiding takes a moment
     }
 
     private func unhide(_ app: NSRunningApplication) {
@@ -568,34 +654,147 @@ final class Clan: ObservableObject {
     /// Where the member window is, or would be.
     var currentFrame: CGRect { window == nil ? targetFrame : windowFrame }
 
-    /// The user dragged the shell: bring the window along. Only the newest position is applied.
-    func shellDragged(to origin: CGPoint) {
-        guard let w = window else {
-            let f = CGRect(origin: origin, size: targetFrame.size)
-            state.frame = f
-            placeShell?(f, false, false)
-            return settleSoon()
-        }
-        place(CGRect(origin: origin, size: windowFrame.size))
-        let idle = pendingOrigin == nil
-        pendingOrigin = origin
-        ignoreUntil = Date() + 0.3
-        settleSoon()
-        let behind = windowsBehind
-        if idle { queue.async { self.flushMove(w, behind) } }
+    /// The user drags the group by the list. Until `endDrag` the member window is left alone.
+    func beginDrag() {
+        focusMember()
+        (dragging, held) = (true, true)
+        settle?.cancel()
     }
 
-    private func flushMove(_ w: AXUIElement, _ behind: [AXUIElement]) {
-        guard let p = DispatchQueue.main.sync(execute: { () -> CGPoint? in
-            defer { self.pendingOrigin = nil }
-            return self.window == w ? self.pendingOrigin : nil
-        }) else { return }
-        AX.setOrigin(w, p)
-        for b in behind where !AX.isFullScreen(b) { AX.setOrigin(b, p) }
+    /// Takes the member window out of sight, once a picture is in its place.
+    func parkMember() {
+        if let w = window { park([w] + windowsBehind) { self.held } }
+    }
+
+    /// Takes windows out of sight while the group moves. Hiding the app instead would make another one
+    /// active. macOS keeps a window from leaving the screens altogether, so a point of it stays in a corner.
+    private func park(_ windows: [AXUIElement], while moving: @escaping () -> Bool) {
+        guard !windows.isEmpty else { return }
+        let gen = generation
+        let spot = Layout.parking(windowFrame, screens: NSScreen.screens.map { Layout.flip($0.frame, primaryHeight: Self.primaryHeight) })
+        queue.async {
+            guard DispatchQueue.main.sync(execute: { moving() && gen == self.generation }) else { return }
+            for x in windows where !AX.isFullScreen(x) && !AX.isMinimized(x) { AX.withoutAnimation(x) { AX.setOrigin(x, spot) } }
+        }
+    }
+
+    /// Puts the member window where the group was dropped, or as near as it stays within reach, then
+    /// calls `uncover`. `slide` moves the shell there first and tells how long that takes.
+    func endDrag(at origin: CGPoint, slide: (CGRect) -> TimeInterval, uncover: @escaping () -> Void) {
+        held = false
+        guard let w = window, let pid = activeID.flatMap(app)?.processIdentifier else {
+            // An empty group, or the app quit meanwhile.
+            let target = Self.resting(CGRect(origin: origin, size: targetFrame.size))
+            DispatchQueue.main.asyncAfter(deadline: .now() + slide(target)) {
+                // An app that was starting is there now.
+                guard self.window == nil else { return self.endDrag(at: target.origin, slide: { _ in 0 }, uncover: uncover) }
+                self.dragging = false
+                self.state.frame = target
+                uncover()
+                self.placeShell?(target, false, false)
+                self.stackShell?(nil)
+                self.save()
+                // Whatever was put off meanwhile: the app may have opened a window.
+                if let id = self.activeID, let app = self.app(id) { self.sync(app.processIdentifier) }
+            }
+            return
+        }
+        let gen = generation, behind = windowsBehind, started = Date()
+        let target = Self.resting(CGRect(origin: origin, size: windowFrame.size))
+        queue.asyncAfter(deadline: .now() + slide(target)) {
+            AX.setFrame(w, target)
+            let actual = AX.frame(w) ?? target
+            Self.align(behind, to: actual)
+            _ = self.isShown(w, pid, tries: 12)
+            DispatchQueue.main.async {
+                uncover()
+                let ms = Int(Date().timeIntervalSince(started) * 1000)
+                self.log.notice("group dropped, member back in \(ms) ms, exact fit: \(actual == target)")
+                guard gen == self.generation else { return }
+                self.dragging = false
+                self.ignoreUntil = Date() + 0.3
+                self.state.frame = CGRect(origin: actual.origin, size: self.targetFrame.size)
+                self.restingSize = actual.size
+                self.userResized = false
+                self.place(actual, animated: actual.origin != target.origin)
+                self.restack()
+                self.save()
+                self.fitHiddenSoon()
+                // Whatever was put off meanwhile: another member may have come to the front.
+                if let front = NSWorkspace.shared.frontmostApplication { self.activated(front) }
+            }
+        }
+    }
+
+    /// A display was added, taken away or changed: the group is shown whole again, list included.
+    private func comeBackOnScreen() {
+        let now = NSScreen.screens.map(\.frame)
+        guard now != knownScreens, screens != nil, !dragging else { return } // also sent for the Dock
+        knownScreens = now
+        let f = currentFrame, target = Layout.fit(f, in: Self.screen(containing: f))
+        state.frame = Layout.fit(CGRect(origin: target.origin, size: targetFrame.size), in: Self.screen(containing: target))
+        save()
+        guard let w = window else { placeShell?(targetFrame, false, true); return }
+        queue.async {
+            guard !AX.isFullScreen(w) else { return }
+            let now = AX.frame(w) ?? f
+            let to = DispatchQueue.main.sync { () -> CGRect in
+                let to = Layout.fit(now, in: Self.screen(containing: now))
+                if self.window == w, to != now { self.ignoreUntil = Date() + 0.5; self.place(to, animated: true) }
+                return to
+            }
+            if to != now, !Shell.calm { Self.slide(w, from: now, to: to) }
+            AX.setFrame(w, to)
+            guard let actual = AX.frame(w) else { return }
+            DispatchQueue.main.async {
+                guard self.window == w else { return }
+                self.restingSize = actual.size
+                self.place(actual, animated: true)
+                self.settleSoon()
+            }
+        }
+    }
+
+    /// The mouse went down on the member window: perhaps the user is about to drag it. The shell is
+    /// out of sight while the window moves, and follows while it is resized. The app's other windows
+    /// behind it would come to light where it was; they are laid behind it again once it is at rest.
+    private func follow(_ number: CGWindowID) {
+        follower?.stop()
+        var changed = false
+        follower = WindowFollower(number, changed: { [weak self] f in
+            guard let self, f != self.windowFrame else { return }
+            if !changed { self.park(self.windowsBehind) { self.follower != nil } }
+            changed = true
+            if self.concealed { self.windowFrame = f; return }
+            if f.size == self.windowFrame.size {
+                self.windowFrame = f
+                self.conceal(true)
+            } else {
+                self.userResized = true
+                self.place(f)
+            }
+        }, ended: { [weak self] in
+            guard let self else { return }
+            self.follower = nil
+            if changed {
+                self.place(self.windowFrame)
+                self.restack()
+                self.conceal(false)
+                self.settleSoon(after: 0.15) // the app has word of the user's move by then, see `Layout.agreed`
+            }
+            if let id = self.activeID, let app = self.app(id) { self.sync(app.processIdentifier) }
+        })
+    }
+
+    private func conceal(_ on: Bool) {
+        guard on != concealed else { return }
+        concealed = on
+        concealShell?(on)
     }
 
     /// The member window moved, changed size, or was replaced: by the user or by the app itself.
     private func windowChanged(_ pid: pid_t) {
+        guard follower == nil, !dragging else { return } // looks again when the button is up
         updateLevelSoon()
         if Date() > ignoreUntil, NSEvent.pressedMouseButtons & 1 != 0 { userResized = true }
         sync(pid)
@@ -604,7 +803,7 @@ final class Clan: ObservableObject {
     /// Brings the shell in line with the member window. Notifications arrive faster than windows
     /// can be read, so there is one read at a time and one more after the last notification.
     private func sync(_ pid: pid_t) {
-        guard attached else { return }
+        guard attached, follower == nil, !dragging else { return }
         let gen = generation, wait = ignoreUntil.timeIntervalSinceNow
         if wait > 0 {
             // Our own change is still settling. Look afterwards, or the app's reply to it is lost.
@@ -634,11 +833,11 @@ final class Clan: ObservableObject {
             let replaced = w != old
             let full = w.map(AX.isFullScreen) ?? false
             if let w, replaced, other == nil, !full { AX.setFrame(w, target) }
-            let f = w.flatMap { replaced && other == nil && !full ? self.keepOnScreen($0) : AX.frame($0) }
+            let f = w.flatMap { replaced && other == nil && !full ? self.keepOnScreen($0, asked: target) : AX.frame($0) }
             DispatchQueue.main.async {
                 self.reading = false
                 defer { if self.readAgain { self.readAgain = false; if gen == self.generation { self.sync(pid) } } }
-                guard gen == self.generation, Date() > self.ignoreUntil else { return }
+                guard gen == self.generation, self.follower == nil, !self.dragging, Date() > self.ignoreUntil else { return }
                 // The user went to another window that has its own icon, or closed this one.
                 let turned = self.lastMain != nil && main != self.lastMain
                     && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
@@ -673,9 +872,10 @@ final class Clan: ObservableObject {
         let gen = generation
         let work = DispatchWorkItem { [weak self] in
             guard let self, gen == self.generation else { return }
+            self.settle = nil
             // Still held by the user: wait, or we would pull the window out of their hand.
             if NSEvent.pressedMouseButtons & 1 != 0 { return self.settleSoon() }
-            guard let w = self.window else { self.placeShell?(self.targetFrame, false, false); return self.save() }
+            guard let w = self.window else { return }
             let behind = self.windowsBehind
             self.queue.async {
                 guard !AX.isFullScreen(w), let f = AX.frame(w) else { return }
@@ -693,6 +893,7 @@ final class Clan: ObservableObject {
                     self.userResized = false
                     self.place(actual, animated: actual != f)
                     self.save()
+                    self.fitHiddenSoon()
                 }
             }
         }
@@ -751,7 +952,9 @@ final class Clan: ObservableObject {
         raiseShell?(true, number)
         // macOS zooms the window now, or back; the shell glides along.
         let y = Self.primaryHeight - NSEvent.mouseLocation.y - windowFrame.minY
-        if event.type == .leftMouseDown, event.clickCount == 2, y < 40 { zoomingUntil = Date() + 0.8 }
+        let zooms = event.type == .leftMouseDown && event.clickCount == 2 && y < 40
+        if zooms { zoomingUntil = Date() + 0.8 }
+        if event.type == .leftMouseDown, !zooms { follow(number) }
     }
 
     /// Picking the member in Mission Control raises it without telling us, so check now and then.
@@ -764,6 +967,9 @@ final class Clan: ObservableObject {
     }
 
     private func poll() {
+        // Reading windows and the Dock keeps the apps busy, which shows as a stutter in a drag.
+        guard NSEvent.pressedMouseButtons & 1 == 0, !dragging else { return }
+        verifyShell?()
         checkStacking()
         updateLevel()
         if let id = activeID, let app = app(id) { sync(app.processIdentifier) } // in case a notification was missed
@@ -896,6 +1102,14 @@ final class Clan: ObservableObject {
     // MARK: Screens
 
     static var primaryHeight: CGFloat { NSScreen.screens.first?.frame.height ?? 0 }
+
+    /// Where a window left at `f` stays: within reach, and not where its app would move it away.
+    static func resting(_ f: CGRect) -> CGRect {
+        let screens = NSScreen.screensHaveSeparateSpaces
+            ? NSScreen.screens.map { (frame: Layout.flip($0.frame, primaryHeight: primaryHeight), scale: $0.backingScaleFactor) } : []
+        let r = Layout.agreed(f, screens: screens)
+        return Layout.reachable(r, in: screen(containing: r))
+    }
 
     /// Usable area of the screen holding most of `r`, in Accessibility coordinates.
     static func screen(containing r: CGRect?) -> CGRect {

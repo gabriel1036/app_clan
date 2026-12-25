@@ -144,6 +144,8 @@ final class Groups: ObservableObject {
         clan.cover = { [weak shell] in shell?.cover($0) }
         clan.stackShell = { [weak shell] in shell?.stack(around: $0) }
         clan.raiseShell = { [weak shell] in shell?.raise($0, around: $1) }
+        clan.concealShell = { [weak shell] in shell?.conceal($0) }
+        clan.verifyShell = { [weak shell] in shell?.verify() }
         clan.focusShell = { [weak shell] in shell?.focus() }
         clan.shellIsStacked = { [weak shell] in shell?.isStacked(around: $0, order: $1) ?? true }
         shell.place(around: clan.targetFrame, occupied: false)
@@ -158,7 +160,7 @@ final class Groups: ObservableObject {
         let clan = g.clan
         clan.stop()
         (clan.placeShell, clan.cover, clan.stackShell, clan.shellIsStacked) = (nil, nil, nil, nil)
-        (clan.raiseShell, clan.focusShell) = (nil, nil)
+        (clan.raiseShell, clan.focusShell, clan.concealShell, clan.verifyShell) = (nil, nil, nil, nil)
         shell.close()
         g.shell = nil
     }

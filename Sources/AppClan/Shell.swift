@@ -3,11 +3,10 @@ import AppKit
 import os
 import SwiftUI
 
-/// Dragging this moves the whole group. The shell is moved here rather than by the system, so
-/// that its panels and the member window are updated together.
+/// Pressing this brings the group to the front, like a title bar. Dragging it moves the group, see
+/// `ShellPanel.sendEvent`.
 class ShellDragView: NSView {
     let clan: Clan
-    private var start: (mouse: NSPoint, window: CGPoint)?
 
     init(clan: Clan) {
         self.clan = clan
@@ -16,19 +15,19 @@ class ShellDragView: NSView {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with event: NSEvent) {
-        start = (NSEvent.mouseLocation, clan.currentFrame.origin)
-        clan.focusMember() // like pressing a title bar: the group comes to the front at once
-    }
-    override func mouseDragged(with event: NSEvent) {
-        guard let start else { return }
-        let now = NSEvent.mouseLocation // y grows up here, down in Accessibility coordinates
-        clan.shellDragged(to: CGPoint(x: start.window.x + now.x - start.mouse.x,
-                                      y: start.window.y - (now.y - start.mouse.y)))
-    }
-    override func mouseUp(with event: NSEvent) {
-        start = nil
-        clan.fixStacking()
+    override func mouseDown(with event: NSEvent) { clan.focusMember() }
+    override func mouseUp(with event: NSEvent) { clan.fixStacking() }
+}
+
+extension NSView {
+    /// The view as it looks now, sharp on every display.
+    func picture() -> CGImage? {
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(bounds.width * 2), pixelsHigh: Int(bounds.height * 2),
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        rep.size = bounds.size
+        cacheDisplay(in: bounds, to: rep)
+        return rep.cgImage
     }
 }
 
@@ -50,6 +49,8 @@ enum ShellStyle {
 final class BackdropView: ShellDragView {
     private let label = NSTextField(labelWithString: "App bạn chọn sẽ hiện ở đây")
     var occupied = false { didSet { label.isHidden = occupied; needsDisplay = true } }
+    /// What stands in the empty place.
+    var hint: (image: Any?, frame: NSRect) { (label.picture(), label.frame) }
 
     override init(clan: Clan) {
         super.init(clan: clan)
@@ -144,10 +145,83 @@ private final class ShellPanel: NSPanel {
     /// Keeps macOS from going to this window's desktop, see `Shell.stayBehind`.
     var staysBehind = false { didSet { if staysBehind != oldValue { updateBehavior() } } }
     var becameKey: (() -> Void)?
+    /// Set for the app list and the backdrop. Called with the press once the mouse moves on; true when
+    /// the group is dragged from there. The icons leave little empty space to hold, so this works on
+    /// them as well; a press that stays in place is still a click.
+    var startDrag: ((NSEvent) -> Bool)?
+    /// Called ahead of every press there, before an icon shows it.
+    var willPress: (() -> Void)?
+    /// Called when macOS has moved the panel, also for a move of our own.
+    var wasMoved: (() -> Void)?
+    /// When App Clan last placed a panel.
+    private static var placed = 0.0
+    private var pressed: (event: NSEvent, at: NSPoint)?
+    /// The press has become a drag; the rest of it is not for the icons.
+    private var dragged = false
+
+    /// The last press of the mouse, until its release has come through here.
+    private var unreleased: NSEvent?
+    private var menuToken: NSObjectProtocol?
+
+    override func setFrame(_ r: NSRect, display: Bool) { Self.placed = CACurrentMediaTime(); super.setFrame(r, display: display) }
+    override func setFrameOrigin(_ p: NSPoint) { Self.placed = CACurrentMediaTime(); super.setFrameOrigin(p) }
+
+    override func sendEvent(_ e: NSEvent) {
+        // Word of a move comes about 0.1 s after it. Between two displays AppKit may count the panel to
+        // the one macOS does not show it on; it would then put it somewhere else, see `Layout.agreed`.
+        // Nobody but us moves the panels, except those of an empty group in Mission Control.
+        if e.type == .appKitDefined, e.subtype == .windowMoved, role == .frame || CACurrentMediaTime() < Self.placed + 0.5 {
+            wasMoved?()
+            return
+        }
+        if startDrag != nil {
+            switch e.type {
+            case .leftMouseDown:
+                (pressed, dragged) = ((e, NSEvent.mouseLocation), false)
+                willPress?()
+            case .leftMouseUp:
+                pressed = nil
+                if dragged { (dragged, unreleased) = (false, nil); return }
+            case .leftMouseDragged:
+                if dragged { return }
+                guard let press = pressed else { break }
+                let now = NSEvent.mouseLocation
+                guard hypot(now.x - press.at.x, now.y - press.at.y) > 4 else { return }
+                pressed = nil
+                guard startDrag?(press.event) == true else { break }
+                // For the icon the press ends here, away from it, so it does not count as a click.
+                dragged = true
+                releaseOutside(after: e)
+                return
+            default: break
+            }
+        }
+        if e.type == .leftMouseDown { unreleased = e } else if e.type == .leftMouseUp { unreleased = nil }
+        super.sendEvent(e)
+    }
+
+    /// The + and ⋯ menus take the release of the mouse for themselves. SwiftUI would go on waiting
+    /// for it and open no context menu on any icon from then on, so it is told afterwards.
+    private func menuClosed() {
+        // Still held: the release is yet to come.
+        guard let e = unreleased, NSEvent.pressedMouseButtons & 1 == 0 else { return }
+        (unreleased, pressed) = (nil, nil)
+        releaseOutside(after: e)
+    }
+
+    /// Ends a press for the view it began in, away from it, so that it does not count as a click.
+    private func releaseOutside(after e: NSEvent) {
+        if let up = NSEvent.mouseEvent(with: .leftMouseUp, location: NSPoint(x: -9999, y: -9999), modifierFlags: [],
+                                       timestamp: e.timestamp, windowNumber: windowNumber, context: nil,
+                                       eventNumber: e.eventNumber, clickCount: 1, pressure: 0) { super.sendEvent(up) }
+    }
 
     override var canBecomeKey: Bool { role == .window }
     override var canBecomeMain: Bool { role == .window }
     override func becomeKey() { super.becomeKey(); becameKey?() }
+
+    /// Goes wherever the member window goes, also above the menu bar's edge.
+    override func constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect { r }
 
     private func updateBehavior() { collectionBehavior = Self.behavior(staysBehind ? .frame : role) }
 
@@ -178,7 +252,11 @@ private final class ShellPanel: NSPanel {
         animationBehavior = .none
         collectionBehavior = Self.behavior(role)
         contentView = content
+        menuToken = NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil) { [weak self] _ in
+            RunLoop.main.perform { self?.menuClosed() } // once the menu is done
+        }
     }
+    deinit { menuToken.map(NotificationCenter.default.removeObserver) }
 }
 
 /// From front to back: corner fillers and app list, member window, backdrop.
@@ -198,6 +276,7 @@ final class Shell {
     /// Window frame the shell is laid out around right now, and the running animation towards it.
     private var shown = CGRect.zero
     private var glide: Timer?
+    private var heading: CGRect?
     /// The member window the panels are stacked around.
     private var memberNumber: CGWindowID?
     private(set) var strip: MissionStrip?
@@ -208,11 +287,29 @@ final class Shell {
     private var desktop: Int?
     private var spaceToken: NSObjectProtocol?
     private var stayID = 0
+    /// Holds while the user drags the group by the list and until the member window is back in its place.
+    private var dragging = false
+    private var release: Timer?
+    /// What the user sees of the group meanwhile.
+    private var dragFrame: DragFrame?
+    private var listPicture: CGImage?
+    /// The panels are out of sight, until `reveal` finds them in place.
+    private var veiled = false
+    private var unveiling: Timer?
+    /// The panels have been put in order around the member since they were last out of sight.
+    private var stacked = false
+    private var check: DispatchWorkItem?
+    /// When the panels were last brought back to where they belong.
+    private var repaired = Date.distantPast
 
+    /// How long a switch may take before the cover is shown: seen every time, it is a flash itself.
+    static let coverAfter: TimeInterval = 0.15
     /// Time for the cover to become opaque.
     static var coverDelay: TimeInterval { calm ? 0 : 0.1 }
-    private static let glideTime: TimeInterval = 0.2
-    private static var calm: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    /// So short that a window eased away from between two displays is past the place where its app
+    /// would interfere by the time that app is told of the first step, see `Layout.agreed`.
+    static let glideTime: TimeInterval = 0.15
+    static var calm: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     init(clan: Clan, groups: Groups) {
         barView = BarHost(rootView: BarView(clan: clan, groups: groups))
@@ -227,9 +324,17 @@ final class Shell {
         // Children move and change order together with the list.
         cornerPanels.forEach { bar.addChildWindow($0, ordered: .above) }
         backdrop.title = "App Clan"
+        for p in [bar, backdrop] {
+            p.willPress = { [weak self] in self?.listPicture = self?.barView.picture() }
+            p.startDrag = { [weak self, weak clan] in
+                guard let self, let clan else { return false }
+                return self.drag(clan, press: $0)
+            }
+        }
         backdrop.becameKey = { [weak self, weak clan] in clan?.used?(); self?.noteDesktop() }
         spaceToken = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.arrived() }
+        for p in [backdrop, bar] + cornerPanels { p.wasMoved = { [weak self, weak p] in if let p { self?.moved(p) } } }
         strip = MissionStrip(clan: clan, bar: bar) { [weak self] in
             guard let self, let number = self.memberNumber else { return nil }
             return (number, self.shown)
@@ -237,23 +342,24 @@ final class Shell {
     }
 
     func place(around window: CGRect, occupied: Bool, animated: Bool = false) {
-        glide?.invalidate()
-        glide = nil
+        guard !dragging else { return }
+        if animated, glide != nil, heading == window, alone == !occupied { return } // on its way there
+        stopGlide()
         let from = shown
-        guard animated, !Self.calm, from != window, !from.isEmpty else { return lay(around: window, occupied: occupied) }
-        let start = CACurrentMediaTime()
-        let timer = Timer(timeInterval: 1 / 120, repeats: true) { [weak self] t in
-            let x = min(1, (CACurrentMediaTime() - start) / Self.glideTime)
-            self?.lay(around: x < 1 ? Layout.mix(from, window, 1 - pow(1 - x, 3)) : window, occupied: occupied)
-            if x >= 1 { t.invalidate() }
+        guard animated, !Self.calm, !veiled, from != window, !from.isEmpty else { return lay(around: window, occupied: occupied) }
+        glide(to: window) { [weak self] x in
+            self?.lay(around: x < 1 ? Layout.mix(from, window, x) : window, occupied: occupied)
         }
-        glide = timer
-        RunLoop.main.add(timer, forMode: .common)
     }
 
     func close() {
-        glide?.invalidate()
-        glide = nil
+        stopGlide()
+        release?.invalidate()
+        unveiling?.invalidate()
+        dragFrame?.fade(over: 0)
+        dragFrame = nil
+        dragging = false
+        check?.cancel()
         coverID += 1
         spaceToken.map(NSWorkspace.shared.notificationCenter.removeObserver)
         spaceToken = nil
@@ -263,13 +369,211 @@ final class Shell {
         ([bar, backdrop, coverPanel] + cornerPanels).forEach { $0.orderOut(nil) }
     }
 
-    /// Fades in over the member's place; nil fades out.
+    /// Moves the group: a picture of it follows the mouse, see `DragFrame`, while the panels and the
+    /// member window wait out of sight. They are put in place on release. `press` was on the list or
+    /// the backdrop, which share their lower left corner.
+    private func drag(_ clan: Clan, press: NSEvent) -> Bool {
+        guard !dragging else { return false }
+        clan.beginDrag()
+        stopGlide()
+        unveiling?.invalidate()
+        dragFrame?.fade(over: 0)
+        cover(nil)
+        if !alone { raise(true, around: nil) }
+        dragging = true
+        let h = Clan.primaryHeight, held = press.locationInWindow, size = bar.frame.size
+        let group = Layout.flip(Layout.bar(beside: shown).union(shown), primaryHeight: h)
+        let icon = clan.state.members.first { $0.id == clan.activeID }.map { NSWorkspace.shared.icon(forFile: $0.path) }
+        let content = alone ? backdropView.hint
+            : (icon?.layerContents(forContentsScale: 2), NSRect(x: (group.width + Layout.barWidth) / 2 - 36, y: group.height / 2 - 36, width: 72, height: 72))
+        let picture = DragFrame(group, list: listPicture ?? barView.picture(), content: content, level: .floating)
+        dragFrame = picture
+        // Once the picture is on screen in their place.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self, weak clan] in
+            guard let self, self.dragging, self.dragFrame === picture else { return }
+            self.veil(true, over: 0)
+            clan?.parkMember()
+        }
+        // Several times per display refresh, so that the place is recent when the screen is drawn.
+        let t = Timer(timeInterval: 1 / 240, repeats: true) { [weak self, weak clan] t in
+            guard let self, let clan else { return t.invalidate() }
+            let released = NSEvent.pressedMouseButtons & 1 == 0, mouse = NSEvent.mouseLocation
+            let origin = NSPoint(x: mouse.x - held.x, y: mouse.y - held.y)
+            picture.move(to: origin)
+            guard released else { return }
+            t.invalidate()
+            self.release = nil
+            self.veil(true, over: 0)
+            let list = Layout.flip(NSRect(origin: origin, size: size), primaryHeight: h)
+            self.shown.origin = CGPoint(x: list.maxX, y: list.minY)
+            clan.endDrag(at: self.shown.origin, slide: { [weak self] in self?.slide(to: $0) ?? 0 }) { [weak self] in self?.endDrag() }
+        }
+        release = t
+        RunLoop.main.add(t, forMode: .common)
+        return true
+    }
+
+    /// Dropped out of reach: the picture glides to where the group will be. Returns how long it takes.
+    private func slide(to window: CGRect) -> TimeInterval {
+        let from = shown
+        guard dragging, !Self.calm, Self.apart(from, window) else { return 0 }
+        shown = window
+        glide(to: nil) { [weak self] x in
+            let list = Layout.bar(beside: Layout.mix(from, CGRect(origin: window.origin, size: from.size), x))
+            self?.dragFrame?.move(to: Layout.flip(list, primaryHeight: Clan.primaryHeight).origin)
+        }
+        return Self.glideTime
+    }
+
+    /// The member window is back, if there is one. The picture stays until the panels are in place.
+    private func endDrag() {
+        guard dragging else { return }
+        stopGlide()
+        dragging = false
+        reveal(over: 0)
+    }
+
+    private func veil(_ on: Bool, over time: TimeInterval) {
+        if on { (veiled, stacked) = (true, false) } else { veiled = false }
+        NSAnimationContext.runAnimationGroup { c in
+            c.duration = Self.calm ? 0 : time
+            for p in [bar, backdrop] + cornerPanels { p.animator().alphaValue = on ? 0 : 1 }
+        }
+    }
+
+    /// Shows the panels again once they are in place and macOS leaves them there: it hands a panel
+    /// that was moved to another display over a moment later.
+    private func reveal(over time: TimeInterval) {
+        unveiling?.invalidate()
+        let start = CACurrentMediaTime()
+        var quiet = 0
+        let t = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] t in
+            guard let self else { return t.invalidate() }
+            quiet = self.settle() ? quiet + 1 : 0
+            guard (quiet > 3 && (self.stacked || self.alone)) || CACurrentMediaTime() - start > 0.5 else { return }
+            t.invalidate()
+            self.unveiling = nil
+            self.veil(false, over: time)
+            self.dragFrame?.fade(over: Self.calm ? 0 : 0.12)
+            self.dragFrame = nil
+        }
+        unveiling = t
+        RunLoop.main.add(t, forMode: .common)
+    }
+
+    /// Puts every panel where it belongs, in AppKit's books and on screen, and on the member's
+    /// desktop. Returns whether they all were.
+    private func settle() -> Bool {
+        var fine = true
+        for (p, wanted) in layout(occupied: !alone) {
+            let f = Layout.flip(wanted, primaryHeight: Clan.primaryHeight)
+            if p.frame.size != f.size || Self.apart(p.frame, f) { p.setFrame(f, display: true); fine = false }
+            if let real = WindowFollower.frame(of: CGWindowID(p.windowNumber)), Self.apart(real, wanted) {
+                Desktop.put(p, at: wanted.origin)
+                fine = false
+            }
+        }
+        return !gather() && fine
+    }
+
+    private static func apart(_ a: CGRect, _ b: CGRect) -> Bool { abs(a.minX - b.minX) > 0.5 || abs(a.minY - b.minY) > 0.5 }
+
+    /// Calls `step` with 0...1, eased, until it has reached 1.
+    private func glide(to window: CGRect?, _ step: @escaping (CGFloat) -> Void) {
+        stopGlide()
+        heading = window
+        let start = CACurrentMediaTime()
+        let timer = Timer(timeInterval: 1 / 120, repeats: true) { [weak self] t in
+            let x = min(1, (CACurrentMediaTime() - start) / Self.glideTime)
+            step(x < 1 ? 1 - pow(1 - x, 3) : 1)
+            if x >= 1 { t.invalidate(); self?.stopGlide() }
+        }
+        glide = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func stopGlide() {
+        glide?.invalidate()
+        (glide, heading) = (nil, nil)
+    }
+
+    /// Where each panel belongs around `shown`, in Accessibility coordinates.
+    private func layout(occupied: Bool) -> [(panel: ShellPanel, frame: CGRect)] {
+        let window = shown, list = Layout.bar(beside: window), r = ShellStyle.innerRadius
+        var back = list.union(window)
+        // The member casts its own shadow on the right; ours is only needed on the left.
+        if occupied { back.size.width = list.width + ShellStyle.overlap }
+        return [(backdrop, back), (bar, list),
+                (cornerPanels[0], CGRect(x: window.minX, y: window.minY, width: r, height: r)),
+                (cornerPanels[1], CGRect(x: window.minX, y: window.maxY - r, width: r, height: r))]
+    }
+
+    /// macOS may still move a panel once it has been placed. AppKit is not told, see `ShellPanel.sendEvent`,
+    /// and skips the move that would put it right. So this goes by where the panels belong.
+    private func verifySoon(_ delays: ArraySlice<TimeInterval> = [0.05, 0.2, 0.6]) {
+        check?.cancel()
+        guard let delay = delays.first else { return }
+        let work = DispatchWorkItem { [weak self] in
+            self?.verify()
+            self?.verifySoon(delays.dropFirst())
+        }
+        check = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    func verify() {
+        guard !dragging, !veiled, glide == nil, !alone, isShown else { return }
+        let h = Clan.primaryHeight, apart = Self.apart
+        func real(_ p: NSWindow) -> CGRect? { WindowFollower.frame(of: CGWindowID(p.windowNumber)) }
+        let all = layout(occupied: true).map { p, wanted -> (panel: ShellPanel, real: CGRect, wanted: CGRect) in
+            let known = Layout.flip(p.frame, primaryHeight: h), real = real(p) ?? known
+            if apart(known, wanted) || apart(real, wanted) {
+                Logger(subsystem: "dev.appclan.mac", category: "shell")
+                    .notice("panel \(p.windowNumber) was at \(Int(real.minX)),\(Int(real.minY)), known at \(Int(known.minX)),\(Int(known.minY)), belongs at \(Int(wanted.minX)),\(Int(wanted.minY))")
+            }
+            return (p, real, wanted)
+        }
+        func put(_ x: CGFloat) {
+            for (p, from, wanted) in all {
+                let to = CGRect(origin: Layout.mix(from, wanted, x).origin, size: wanted.size), f = Layout.flip(to, primaryHeight: h)
+                if p.frame != f { p.setFrame(f, display: true) }
+                if x == 1, let now = real(p), apart(now, wanted) { Desktop.put(p, at: wanted.origin) }
+            }
+            if x == 1 { gather() }
+        }
+        guard all.contains(where: { apart($0.real, $0.wanted) }) else { return put(1) }
+        // Eased once; whatever keeps moving the panels away is then answered at once.
+        guard !Self.calm, Date() > repaired + 1 else { return put(1) }
+        repaired = Date()
+        glide(to: shown) { [weak self] x in
+            put(x)
+            if x == 1 { self?.verifySoon() }
+        }
+    }
+
+    /// A panel moved. Unless it went where we put it, it is put back at once.
+    private func moved(_ panel: NSWindow) {
+        guard !dragging, !veiled, glide == nil, !alone, let wanted = layout(occupied: true).first(where: { $0.panel === panel })?.frame,
+              let real = WindowFollower.frame(of: CGWindowID(panel.windowNumber)), Self.apart(real, wanted) else { return }
+        verifySoon([0.02, 0.05, 0.2, 0.6])
+    }
+
+    /// Fades the shell out while the user drags the member window, which macOS moves ahead of anything
+    /// we can do, and back in beside it.
+    func conceal(_ on: Bool) {
+        guard on else { return reveal(over: 0.15) }
+        unveiling?.invalidate()
+        veil(true, over: 0.08)
+    }
+
+    /// Fades in over the member's place; nil fades out. Not needed during a drag, see `DragFrame`.
     func cover(_ member: Member?) {
-        guard !Self.calm else { return }
+        guard !Self.calm, member == nil || !dragging else { return }
         coverID += 1
         let id = coverID
         if let member {
             coverView.icon.image = NSWorkspace.shared.icon(forFile: member.path)
+            coverPanel.setFrame(Layout.flip(shown, primaryHeight: Clan.primaryHeight), display: true)
             coverPanel.orderFrontRegardless()
             // Never stay in the way of an app that is slow or shows something unexpected.
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
@@ -339,13 +643,16 @@ final class Shell {
 
     /// Puts the panels on the member window's desktop. When App Clan is the active app on the desktop
     /// the user goes to (an empty group is there), macOS takes the transient panels of all other
-    /// groups along. Hiding and showing them on the way back would be seen as a flicker.
-    private func gather() {
-        guard let memberNumber, let home = Desktop.of(Int(memberNumber)) else { return }
+    /// groups along. Hiding and showing them on the way back would be seen as a flicker. Between two
+    /// displays macOS shows each window on the one with its larger part, which may be another one for
+    /// the list than for the member. Returns whether a panel was elsewhere.
+    @discardableResult private func gather() -> Bool {
+        guard let memberNumber, let home = Desktop.of(Int(memberNumber)) else { return false }
         let astray = ([backdrop, bar] + cornerPanels).filter { p in
             p.isVisible && Desktop.of(p.windowNumber).map { $0 != home } ?? false
         }
         if !astray.isEmpty { Desktop.bring(astray, to: home) }
+        return !astray.isEmpty
     }
 
     /// Read a little later: a window that was just shown is not on a desktop yet.
@@ -361,7 +668,10 @@ final class Shell {
     /// that desktop and would vanish under that app, so the first time it is brought up here.
     private func arrived() {
         setStaysBehind(false)
-        guard alone else { return gather() }
+        guard alone else {
+            if !dragging { gather() }
+            return
+        }
         guard backdrop.isOnActiveSpace, let now = Desktop.of(backdrop.windowNumber) else { return }
         defer { desktop = now }
         guard let before = desktop, before != now else { return }
@@ -386,23 +696,23 @@ final class Shell {
     private func lay(around window: CGRect, occupied: Bool) {
         setAlone(!occupied)
         shown = window
-        let h = Clan.primaryHeight, list = Layout.bar(beside: window), r = ShellStyle.innerRadius
-        var back = list.union(window)
-        // The member casts its own shadow on the right; ours is only needed on the left.
-        if occupied { back.size.width = list.width + ShellStyle.overlap }
-        func set(_ p: ShellPanel, _ f: CGRect) { p.setFrame(Layout.flip(f, primaryHeight: h), display: true) }
+        let h = Clan.primaryHeight
+        func set(_ p: ShellPanel, _ f: CGRect) {
+            let f = Layout.flip(f, primaryHeight: h)
+            if p.frame == f { return } // the corners have moved along with the list
+            // Nothing to draw for a move, which has to keep up with the mouse.
+            if p.frame.size == f.size { p.setFrameOrigin(f.origin) } else { p.setFrame(f, display: true) }
+        }
         backdropView.occupied = occupied
-        set(backdrop, back)
-        set(bar, list)
-        set(coverPanel, window)
-        set(cornerPanels[0], CGRect(x: window.minX, y: window.minY, width: r, height: r))
-        set(cornerPanels[1], CGRect(x: window.minX, y: window.maxY - r, width: r, height: r))
+        for (panel, frame) in layout(occupied: occupied) { set(panel, frame) }
+        if coverPanel.isVisible { set(coverPanel, window) }
+        verifySoon()
     }
 
     /// Whether the list is in front of the member window and the backdrop behind it.
     /// `order` lists window numbers from front to back.
     func isStacked(around window: CGWindowID, order: [CGWindowID]) -> Bool {
-        guard let member = order.firstIndex(of: window),
+        guard !dragging, let member = order.firstIndex(of: window),
               let list = order.firstIndex(of: CGWindowID(bar.windowNumber)),
               let back = order.firstIndex(of: CGWindowID(backdrop.windowNumber)) else { return true }
         return list < member && member < back
@@ -412,12 +722,12 @@ final class Shell {
     /// window to the front of its level; on the same level the member would come up over the list
     /// and drop its shadow on it until we notice. The backdrop stays behind the member.
     func raise(_ on: Bool, around window: CGWindowID?) {
-        guard on != raised else { return }
+        guard on != raised, !dragging else { return }
         // On a desktop that is not showing the list covers nothing. Lowered there, it would have to
         // be raised again when the user comes back, with the member's shadow on it until then.
         if !on, let memberNumber, let home = Desktop.of(Int(memberNumber)) {
             let showing = Desktop.showing
-            if !showing.isEmpty, !showing.contains(home) { return gather() }
+            if !showing.isEmpty, !showing.contains(home) { gather(); return }
         }
         raised = on
         for p in [bar] + cornerPanels { p.level = on ? .floating : .normal }
@@ -426,6 +736,7 @@ final class Shell {
     }
 
     func stack(around window: CGWindowID?) {
+        guard !dragging else { return }
         memberNumber = window
         gather()
         // Windows stay on their desktop when reordered; showing them anew puts them on the current one.
@@ -441,6 +752,7 @@ final class Shell {
         // A child that was ordered out leaves its parent.
         for p in cornerPanels where p.parent == nil { bar.addChildWindow(p, ordered: .above) }
         joinIfAlone()
+        stacked = true
     }
 
     /// On a desktop that is showing now, on whichever display.

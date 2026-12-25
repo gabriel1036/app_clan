@@ -35,6 +35,32 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(r.width, 800)
     }
 
+    func testDroppedWindowStaysPartlyOffScreenWithinReach() {
+        let s = CGRect(x: 0, y: 33, width: 1512, height: 949), size = CGSize(width: 1100, height: 700)
+        func drop(_ x: CGFloat, _ y: CGFloat) -> CGPoint { Layout.reachable(CGRect(origin: CGPoint(x: x, y: y), size: size), in: s).origin }
+        for p in [CGPoint(x: -600, y: 200), CGPoint(x: 1300, y: 200), CGPoint(x: 20, y: 700)] { XCTAssertEqual(drop(p.x, p.y), p) }
+        XCTAssertEqual(drop(200, -40).y, 33)
+        for p in [drop(-5000, 9000), drop(5000, 9000)] {
+            let w = CGRect(origin: p, size: size), seen = Layout.bar(beside: w).union(w).intersection(s)
+            XCTAssertEqual(seen.size, CGSize(width: Layout.grip, height: Layout.grip))
+        }
+    }
+
+    func testDroppedWindowComesToRestOnWholePoints() {
+        let upper = CGRect(x: -195, y: -1050, width: 1920, height: 1050), size = CGSize(width: 1195, height: 816)
+        let r = Layout.reachable(CGRect(origin: CGPoint(x: -48.4, y: -989.7), size: size), in: upper)
+        XCTAssertEqual(r, CGRect(origin: CGPoint(x: -48, y: -990), size: size))
+        XCTAssertEqual(Layout.reachable(r, in: upper), r)
+    }
+
+    func testOnlyZoomedOrTiledWindowsMakeRoomForTheList() {
+        let s = CGRect(x: 0, y: 33, width: 1512, height: 949), size = CGSize(width: 1100, height: 700)
+        XCTAssertFalse(Layout.needsRoom(CGRect(origin: CGPoint(x: 5, y: 100), size: size), before: size, in: s))
+        XCTAssertFalse(Layout.needsRoom(CGRect(x: -300, y: 100, width: 1000, height: 700), before: size, in: s))
+        XCTAssertTrue(Layout.needsRoom(CGRect(x: 0, y: 33, width: 756, height: 949), before: size, in: s))
+        XCTAssertTrue(Layout.needsRoom(s, before: s.size, in: s))
+    }
+
     func testInitialWindowFits() {
         let w = Layout.initialWindow(in: screen)
         XCTAssertEqual(Layout.fit(w, in: screen), w)
@@ -65,6 +91,60 @@ final class CoreTests: XCTestCase {
         s.move("a", by: -1); XCTAssertEqual(s.members.map(\.id), ["a", "c", "b"])
         s.move("b", by: 5); XCTAssertEqual(s.members.map(\.id), ["a", "c", "b"])
         s.remove("c"); XCTAssertEqual(s.members.map(\.id), ["a", "b"])
+    }
+
+    func testParkedWindowShowsOnlyAPointAndStaysOffOtherScreens() {
+        let laptop = CGRect(x: 0, y: 0, width: 1512, height: 982), size = CGSize(width: 1162, height: 715)
+        for other in [CGRect(x: -195, y: -1080, width: 1920, height: 1080), CGRect(x: 1512, y: 0, width: 1920, height: 1080),
+                      CGRect(x: -1920, y: 200, width: 1920, height: 1080), CGRect(x: 0, y: 982, width: 1920, height: 1080)] {
+            for home in [laptop, other] {
+                let window = CGRect(origin: CGPoint(x: home.minX + 100, y: home.minY + 60), size: size)
+                let parked = CGRect(origin: Layout.parking(window, screens: [laptop, other]), size: size)
+                let seen = [laptop, other].map { $0.intersection(parked) }.filter { !$0.isEmpty }
+                XCTAssertEqual(seen.map(\.size), [CGSize(width: 1, height: 1)])
+            }
+        }
+    }
+
+    func testWindowIsParkedOnItsOwnScreenWhereThereIsRoom() {
+        let laptop = CGRect(x: 0, y: 0, width: 1512, height: 982), above = CGRect(x: -195, y: -1080, width: 1920, height: 1080)
+        let window = CGRect(x: 100, y: 100, width: 1162, height: 715)
+        XCTAssertEqual(Layout.parking(window, screens: [laptop, above]), CGPoint(x: 1511, y: 981))
+        XCTAssertEqual(Layout.parking(window.offsetBy(dx: 0, dy: -1000), screens: [laptop, above]), CGPoint(x: 1724, y: -1))
+        // Below the laptop is another screen: only that one has room underneath.
+        let below = CGRect(x: 0, y: 982, width: 1920, height: 1080)
+        XCTAssertEqual(Layout.parking(window, screens: [laptop, below]), CGPoint(x: 1919, y: 2061))
+    }
+
+    func testWindowBetweenDisplaysGoesOnUntilItsAppAgreesWithMacOS() {
+        typealias Screens = [(frame: CGRect, scale: CGFloat)]
+        let laptop = CGRect(x: 0, y: 0, width: 1512, height: 982), above = CGRect(x: -195, y: -1080, width: 1920, height: 1080)
+        let size = CGSize(width: 1046, height: 708)
+        func most(_ r: CGRect, _ screens: Screens, pixels: Bool) -> CGRect {
+            func part(_ s: (frame: CGRect, scale: CGFloat)) -> CGFloat {
+                let i = s.frame.intersection(r)
+                return i.isNull ? 0 : i.width * i.height * (pixels ? s.scale * s.scale : 1)
+            }
+            return screens.max { part($0) < part($1) }!.frame
+        }
+        let both: Screens = [(laptop, 2), (above, 1)]
+        // As measured: shown above, but the app counted it to the laptop.
+        XCTAssertEqual(Layout.agreed(CGRect(origin: CGPoint(x: 1084, y: -304), size: size), screens: both).origin, CGPoint(x: 1084, y: -532))
+        for other in [above, CGRect(x: 1512, y: 0, width: 1920, height: 1080), CGRect(x: -1920, y: 200, width: 1920, height: 1080),
+                      CGRect(x: 0, y: 982, width: 1920, height: 1080)] {
+            let screens: Screens = [(laptop, 2), (other, 1)]
+            for x in stride(from: laptop.union(other).minX, to: laptop.union(other).maxX, by: 97) {
+                for y in stride(from: laptop.union(other).minY, to: laptop.union(other).maxY, by: 83) {
+                    let w = CGRect(origin: CGPoint(x: x, y: y), size: size), r = Layout.agreed(w, screens: screens)
+                    let shown = most(w, screens, pixels: false)
+                    XCTAssertEqual(most(r, screens, pixels: false), shown)
+                    XCTAssertEqual(most(r, screens, pixels: true), shown)
+                    if most(w, screens, pixels: true) == shown { XCTAssertEqual(r, w) }
+                    XCTAssertEqual(Layout.agreed(w, screens: [(laptop, 1), (other, 1)]), w) // the same kind of display
+                }
+            }
+        }
+        XCTAssertEqual(Layout.agreed(laptop, screens: []), laptop)
     }
 
     func testCascadeStaysOnScreenAndAvoidsOtherGroups() {
