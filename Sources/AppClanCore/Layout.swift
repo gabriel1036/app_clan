@@ -2,27 +2,49 @@ import CoreGraphics
 
 /// Geometry in Accessibility coordinates: origin at the primary screen's top-left, y grows down.
 ///
-/// The app list and the member window share their top, bottom and the edge between them, so the
-/// group's outline is one rectangle.
+/// The app list lies along one side of the member window and is as long as that side, so the group's
+/// outline is one rectangle.
 public enum Layout {
-    public static let barWidth: CGFloat = 52
+    /// Which side of the member window the app list is on: a column of icons, or a row of tabs.
+    public enum Side: String, CaseIterable, Identifiable {
+        case left, top
+        public var id: Self { self }
+        public var thickness: CGFloat { self == .left ? 52 : 36 }
+        /// How far the member window is from the upper left corner of the group.
+        var offset: CGSize { self == .left ? CGSize(width: thickness, height: 0) : CGSize(width: 0, height: thickness) }
+    }
+
+    public static let barWidth = Side.left.thickness
 
     /// Converts between Accessibility and AppKit coordinates (the conversion is its own inverse).
     public static func flip(_ r: CGRect, primaryHeight: CGFloat) -> CGRect {
         CGRect(x: r.minX, y: primaryHeight - r.maxY, width: r.width, height: r.height)
     }
 
-    public static func bar(beside window: CGRect) -> CGRect {
-        CGRect(x: window.minX - barWidth, y: window.minY, width: barWidth, height: window.height)
+    public static func bar(beside window: CGRect, _ side: Side = .left) -> CGRect {
+        switch side {
+        case .left: CGRect(x: window.minX - side.thickness, y: window.minY, width: side.thickness, height: window.height)
+        case .top: CGRect(x: window.minX, y: window.minY - side.thickness, width: window.width, height: side.thickness)
+        }
+    }
+
+    /// The whole group around a member window.
+    public static func group(around window: CGRect, _ side: Side = .left) -> CGRect { bar(beside: window, side).union(window) }
+
+    /// The member window's place in a group, or in a screen that the group fills.
+    public static func window(in group: CGRect, _ side: Side = .left) -> CGRect {
+        CGRect(x: group.minX + side.offset.width, y: group.minY + side.offset.height,
+               width: group.width - side.offset.width, height: group.height - side.offset.height)
     }
 
     /// Moves, and only if needed shrinks, a window so that the whole group fits on screen.
-    public static func fit(_ window: CGRect, in screen: CGRect) -> CGRect {
+    public static func fit(_ window: CGRect, in screen: CGRect, _ side: Side = .left) -> CGRect {
+        let room = Self.window(in: screen, side)
         var r = window
-        r.size.width = min(r.width, screen.width - barWidth)
-        r.size.height = min(r.height, screen.height)
-        r.origin.x = min(max(r.minX, screen.minX + barWidth), screen.maxX - r.width)
-        r.origin.y = min(max(r.minY, screen.minY), screen.maxY - r.height)
+        r.size.width = min(r.width, room.width)
+        r.size.height = min(r.height, room.height)
+        r.origin.x = min(max(r.minX, room.minX), room.maxX - r.width)
+        r.origin.y = min(max(r.minY, room.minY), room.maxY - r.height)
         return r
     }
 
@@ -32,12 +54,13 @@ public enum Layout {
     /// Where a window dropped at `window` may stay: partly off screen like any other, as long as the
     /// group can be dragged back. Its top stays below the menu bar, where the title bar is in reach.
     /// On whole points: macOS has no other places for windows, and the mouse has.
-    public static func reachable(_ window: CGRect, in screen: CGRect) -> CGRect {
+    public static func reachable(_ window: CGRect, in screen: CGRect, _ side: Side = .left) -> CGRect {
+        let room = Self.window(in: screen, side)
         var r = window
-        r.size.width = min(r.width, screen.width - barWidth)
-        r.size.height = min(r.height, screen.height)
-        r.origin.x = min(max(r.minX, screen.minX + grip - r.width), screen.maxX - grip + barWidth).rounded()
-        r.origin.y = min(max(r.minY, screen.minY), screen.maxY - grip).rounded()
+        r.size.width = min(r.width, room.width)
+        r.size.height = min(r.height, room.height)
+        r.origin.x = min(max(r.minX, screen.minX + grip - r.width), screen.maxX - grip + side.offset.width).rounded()
+        r.origin.y = min(max(r.minY, room.minY), screen.maxY - grip + side.offset.height).rounded()
         return r
     }
 
@@ -65,22 +88,26 @@ public enum Layout {
 
     /// Whether macOS or the user gave the window a new size inside the screen (zoomed, tiled to a
     /// side), as opposed to moving it. Then the list has to find room as well.
-    public static func needsRoom(_ window: CGRect, before: CGSize, in screen: CGRect) -> Bool {
-        fills(window, screen) || (window.size != before && screen.insetBy(dx: -1, dy: -1).contains(window))
+    public static func needsRoom(_ window: CGRect, before: CGSize, in screen: CGRect, _ side: Side = .left) -> Bool {
+        fills(window, screen, side) || (window.size != before && screen.insetBy(dx: -1, dy: -1).contains(window))
     }
 
     /// Whether a window takes up the whole screen, as after a double click on its title bar, and so
     /// leaves no room for the list. macOS may leave a small margin around it.
-    public static func fills(_ window: CGRect, _ screen: CGRect) -> Bool {
-        abs(window.minX - screen.minX) < 20 && abs(window.minY - screen.minY) < 20
-            && window.width > screen.width - barWidth && window.height > screen.height - 20
+    public static func fills(_ window: CGRect, _ screen: CGRect, _ side: Side = .left) -> Bool {
+        let margin: CGFloat = 20
+        return abs(window.minX - screen.minX) < margin && abs(window.minY - screen.minY) < margin
+            && window.width > screen.width - max(side.offset.width, margin)
+            && window.height > screen.height - max(side.offset.height, margin)
     }
 
     /// The part of a window beside which the list still is on screen. Where the window reaches
-    /// further left, the list covers it.
-    public static func besideList(_ window: CGRect, in screen: CGRect) -> CGRect {
-        let x = min(max(window.minX, screen.minX + barWidth), window.maxX)
-        return CGRect(x: x, y: window.minY, width: window.maxX - x, height: window.height)
+    /// further towards the list, the list covers it.
+    public static func besideList(_ window: CGRect, in screen: CGRect, _ side: Side = .left) -> CGRect {
+        let room = Self.window(in: screen, side)
+        let x = side == .left ? min(max(window.minX, room.minX), window.maxX) : window.minX
+        let y = side == .top ? min(max(window.minY, room.minY), window.maxY) : window.minY
+        return CGRect(x: x, y: y, width: window.maxX - x, height: window.maxY - y)
     }
 
     /// The frame to remember for the whole group after its visible window went from `before` to
@@ -112,15 +139,15 @@ public enum Layout {
 
     /// A place for one more group, a step down and right of `window`. At the screen's edge it
     /// starts over at the top, further right each time, and it avoids lying exactly on one of `taken`.
-    public static func cascade(from window: CGRect, in screen: CGRect, avoiding taken: [CGRect]) -> CGRect {
-        let step: CGFloat = 36
+    public static func cascade(from window: CGRect, in screen: CGRect, avoiding taken: [CGRect], _ side: Side = .left) -> CGRect {
+        let step: CGFloat = 36, room = Self.window(in: screen, side)
         var r = window, restarts: CGFloat = 0
         for _ in 0..<50 {
             let next = r.offsetBy(dx: step, dy: step)
-            r = fit(next, in: screen)
+            r = fit(next, in: screen, side)
             if r != next {
-                let size = initialWindow(in: screen).size
-                r = fit(CGRect(origin: CGPoint(x: screen.minX + barWidth + restarts * step, y: screen.minY), size: size), in: screen)
+                let size = initialWindow(in: screen, side).size
+                r = fit(CGRect(origin: CGPoint(x: room.minX + restarts * step, y: room.minY), size: size), in: screen, side)
                 restarts += 1
             }
             if !taken.contains(where: { abs($0.minX - r.minX) < step / 2 && abs($0.minY - r.minY) < step / 2 }) { break }
@@ -128,9 +155,29 @@ public enum Layout {
         return r
     }
 
-    public static func initialWindow(in screen: CGRect) -> CGRect {
-        let w = min(1100, screen.width - barWidth - 40), h = min(760, screen.height - 40)
-        return CGRect(x: screen.midX - (w - barWidth) / 2, y: screen.midY - h / 2, width: w, height: h)
+    public static func initialWindow(in screen: CGRect, _ side: Side = .left) -> CGRect {
+        let room = Self.window(in: screen, side), w = min(1100, room.width - 40), h = min(760, room.height - 40)
+        return CGRect(x: room.midX - w / 2, y: room.midY - h / 2, width: w, height: h)
+    }
+
+    // MARK: Tabs
+
+    /// How a row of tabs shares the room it has.
+    public struct Tabs: Equatable {
+        /// Of each tab.
+        public let width: CGFloat
+        /// Of the part that shows them. The tabs together may be wider and are scrolled then.
+        public let visible: CGFloat
+        /// Whether there is room for more than the icon.
+        public var showsTitles: Bool { width >= 72 }
+        public static let spacing: CGFloat = 2, widest: CGFloat = 200, narrowest: CGFloat = 34
+
+        /// All tabs are equally wide: first they shrink, then only their icons are left, then they scroll.
+        public init(count: Int, room: CGFloat) {
+            let n = CGFloat(max(count, 1)), gaps = (n - 1) * Self.spacing
+            width = min(max(((room - gaps) / n).rounded(.down), Self.narrowest), Self.widest)
+            visible = count == 0 ? 0 : min(n * width + gaps, max(room, Self.narrowest))
+        }
     }
 
     // MARK: Mission Control

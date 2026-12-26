@@ -77,6 +77,84 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(Layout.groupFrame(group, before: small, after: grown, byUser: true).size, CGSize(width: 900, height: 760))
     }
 
+    func testTabsAndWindowFormOneRectangle() {
+        for side in Layout.Side.allCases {
+            let w = CGRect(x: 400, y: 100, width: 900, height: 700)
+            let bar = Layout.bar(beside: w, side), group = Layout.group(around: w, side)
+            XCTAssertTrue(bar.intersection(w).isEmpty)
+            XCTAssertEqual(bar.width * bar.height + w.width * w.height, group.width * group.height)
+            XCTAssertEqual(Layout.window(in: group, side), w) // there and back
+        }
+        XCTAssertEqual(Layout.bar(beside: CGRect(x: 400, y: 100, width: 900, height: 700), .top), CGRect(x: 400, y: 64, width: 900, height: 36))
+    }
+
+    func testChangingSidesKeepsTheOutline() {
+        let left = CGRect(x: 400, y: 100, width: 900, height: 700), group = Layout.group(around: left, .left)
+        let top = Layout.window(in: group, .top)
+        XCTAssertEqual(Layout.group(around: top, .top), group)
+        XCTAssertEqual(top, CGRect(x: 348, y: 136, width: 952, height: 664))
+        XCTAssertEqual(Layout.window(in: Layout.group(around: top, .top), .left), left)
+    }
+
+    func testTabsStayOnScreen() {
+        let s = CGRect(x: 0, y: 33, width: 1512, height: 949), size = CGSize(width: 1100, height: 700)
+        let full = Layout.fit(s, in: s, .top)
+        XCTAssertEqual(Layout.group(around: full, .top), s)
+        XCTAssertEqual(Layout.fit(full, in: s, .top), full)
+        // Dragged against the menu bar: the tabs come to rest below it.
+        XCTAssertEqual(Layout.reachable(CGRect(origin: CGPoint(x: 100, y: 33), size: size), in: s, .top).origin, CGPoint(x: 100, y: 69))
+        XCTAssertEqual(Layout.besideList(CGRect(origin: CGPoint(x: -50, y: 33), size: size), in: s, .top), CGRect(x: -50, y: 69, width: 1100, height: 664))
+        func drop(_ x: CGFloat, _ y: CGFloat) -> CGPoint { Layout.reachable(CGRect(origin: CGPoint(x: x, y: y), size: size), in: s, .top).origin }
+        for p in [CGPoint(x: -600, y: 200), CGPoint(x: 1300, y: 200), CGPoint(x: 20, y: 700)] { XCTAssertEqual(drop(p.x, p.y), p) }
+        for p in [drop(-5000, 9000), drop(5000, 9000)] {
+            XCTAssertEqual(Layout.group(around: CGRect(origin: p, size: size), .top).intersection(s).size, CGSize(width: Layout.grip, height: Layout.grip))
+        }
+    }
+
+    func testZoomedWindowMakesRoomForTheTabs() {
+        let s = CGRect(x: 0, y: 33, width: 1512, height: 908), size = CGSize(width: 1100, height: 700)
+        XCTAssertTrue(Layout.fills(s, s, .top))
+        XCTAssertTrue(Layout.fills(s.insetBy(dx: 8, dy: 8), s, .top)) // tiled with margins
+        XCTAssertFalse(Layout.fills(Layout.fit(s, in: s, .top), s, .top)) // the group at its largest
+        XCTAssertEqual(Layout.besideList(s, in: s, .top), Layout.fit(s, in: s, .top))
+        XCTAssertFalse(Layout.needsRoom(CGRect(origin: CGPoint(x: 5, y: 33), size: size), before: size, in: s, .top)) // only moved
+        XCTAssertTrue(Layout.needsRoom(CGRect(x: 756, y: 33, width: 756, height: 908), before: size, in: s, .top))
+        let small = CGRect(x: 239, y: 157, width: 1000, height: 720)
+        XCTAssertEqual(Layout.besideList(small, in: s, .top), small)
+    }
+
+    func testNewGroupsWithTabs() {
+        let first = Layout.initialWindow(in: screen, .top)
+        XCTAssertEqual(Layout.fit(first, in: screen, .top), first)
+        XCTAssertEqual(Layout.group(around: first, .top).midY, screen.midY)
+        var taken = [first]
+        for _ in 0..<12 {
+            let r = Layout.cascade(from: taken.last!, in: screen, avoiding: taken, .top)
+            XCTAssertEqual(Layout.fit(r, in: screen, .top), r)
+            XCTAssertFalse(taken.contains { $0.origin == r.origin })
+            taken.append(r)
+        }
+    }
+
+    func testTabsShareTheRoom() {
+        typealias Tabs = Layout.Tabs
+        XCTAssertEqual(Tabs(count: 0, room: 500).visible, 0)
+        let few = Tabs(count: 3, room: 900)
+        XCTAssertEqual(few.width, Tabs.widest)
+        XCTAssertEqual(few.visible, 604) // as wide as the tabs, so that what follows is next to them
+        let many = Tabs(count: 8, room: 900)
+        XCTAssertEqual(many.width, 110)
+        XCTAssertTrue(many.showsTitles)
+        XCTAssertLessThanOrEqual(many.visible, 900)
+        let crowded = Tabs(count: 16, room: 900)
+        XCTAssertFalse(crowded.showsTitles)
+        XCTAssertLessThanOrEqual(crowded.visible, 900)
+        let scrolled = Tabs(count: 40, room: 900)
+        XCTAssertEqual(scrolled.width, Tabs.narrowest)
+        XCTAssertEqual(scrolled.visible, 900)
+        XCTAssertEqual(Tabs(count: 5, room: -20).visible, Tabs.narrowest) // hardly any room at all
+    }
+
     func testMix() {
         let a = CGRect(x: 0, y: 0, width: 100, height: 100), b = CGRect(x: 10, y: 20, width: 200, height: 50)
         XCTAssertEqual(Layout.mix(a, b, 0), a)
