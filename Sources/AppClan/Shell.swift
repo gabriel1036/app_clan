@@ -37,7 +37,7 @@ extension NSView {
 enum ShellStyle {
     static let color = NSColor.windowBackgroundColor
     static let outerRadius: CGFloat = 16
-    /// How far the shell reaches around the member's rounded left corners. At least as large as
+    /// How far the shell reaches around the member's rounded corners beside the list. At least as large as
     /// the usual window corner, so no notch shows; small enough to stay clear of the traffic lights.
     static let innerRadius: CGFloat = 22
     /// How far the backdrop continues under the member window. Kept short so that the two
@@ -45,11 +45,13 @@ enum ShellStyle {
     static let overlap: CGFloat = 10
 }
 
-/// Behind the app list and the member window: casts the group's shadow on the left and fills the
-/// empty place while no member is shown.
+/// Behind the app list and the member window: casts the group's shadow on the list's side and fills
+/// the empty place while no member is shown.
 final class BackdropView: ShellDragView {
     private let label = NSTextField(labelWithString: String(localized: "The app you choose appears here"))
     var occupied = false { didSet { label.isHidden = occupied; needsDisplay = true } }
+    var side = ListSide.left { didSet { center(); needsDisplay = true } }
+    private lazy var middle = (x: label.centerXAnchor.constraint(equalTo: centerXAnchor), y: label.centerYAnchor.constraint(equalTo: centerYAnchor))
     /// What stands in the empty place.
     var hint: (image: Any?, frame: NSRect) { (label.picture(), label.frame) }
 
@@ -59,18 +61,27 @@ final class BackdropView: ShellDragView {
         label.textColor = .secondaryLabelColor
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
-        NSLayoutConstraint.activate([
-            label.centerXAnchor.constraint(equalTo: centerXAnchor, constant: Layout.barWidth / 2),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
+        NSLayoutConstraint.activate([middle.x, middle.y])
+        center()
         registerForDraggedTypes([.fileURL])
     }
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    /// In the middle of the empty place, not of the whole group.
+    private func center() {
+        middle.x.constant = side == .left ? side.thickness / 2 : 0
+        middle.y.constant = side == .top ? side.thickness / 2 : 0
+    }
+
     override func draw(_ dirty: NSRect) {
         ShellStyle.color.setFill()
         var shape = bounds
-        if occupied { shape.size.width += ShellStyle.outerRadius } // square where it meets the member
+        if occupied { // square where it meets the member
+            switch side {
+            case .left: shape.size.width += ShellStyle.outerRadius
+            case .top: shape.origin.y -= ShellStyle.outerRadius; shape.size.height += ShellStyle.outerRadius
+            }
+        }
         NSBezierPath(rect: bounds).addClip()
         NSBezierPath(roundedRect: shape, xRadius: ShellStyle.outerRadius, yRadius: ShellStyle.outerRadius).fill()
     }
@@ -85,11 +96,12 @@ final class BackdropView: ShellDragView {
     }
 }
 
-/// Fills the gap outside one of the member window's rounded left corners.
+/// Fills the gap outside one of the member window's rounded corners beside the list.
 final class CornerView: NSView {
-    private let top: Bool
-    init(top: Bool) {
-        self.top = top
+    enum Corner { case topLeft, bottomLeft, topRight }
+    var corner: Corner { didSet { needsDisplay = true } }
+    init(_ corner: Corner) {
+        self.corner = corner
         super.init(frame: NSRect(x: 0, y: 0, width: ShellStyle.innerRadius, height: ShellStyle.innerRadius))
     }
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -97,7 +109,7 @@ final class CornerView: NSView {
     override func draw(_ dirty: NSRect) {
         let r = bounds.width
         let path = NSBezierPath(rect: bounds)
-        path.append(NSBezierPath(ovalIn: NSRect(x: 0, y: top ? -r : 0, width: 2 * r, height: 2 * r)))
+        path.append(NSBezierPath(ovalIn: NSRect(x: corner == .topRight ? -r : 0, y: corner == .bottomLeft ? 0 : -r, width: 2 * r, height: 2 * r)))
         path.windingRule = .evenOdd
         NSBezierPath(rect: bounds).addClip()
         ShellStyle.color.setFill()
@@ -108,6 +120,7 @@ final class CornerView: NSView {
 /// Shown in the member's place for a moment while one member is exchanged for another.
 final class CoverView: NSView {
     let icon = NSImageView()
+    var side = ListSide.left { didSet { needsDisplay = true } }
     init() {
         super.init(frame: .zero)
         icon.translatesAutoresizingMaskIntoConstraints = false
@@ -120,10 +133,12 @@ final class CoverView: NSView {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override func draw(_ dirty: NSRect) {
-        // Square on the left, where it continues the app list.
+        // Square where it continues the app list.
         var shape = bounds
-        shape.origin.x -= ShellStyle.outerRadius
-        shape.size.width += ShellStyle.outerRadius
+        switch side {
+        case .left: shape.origin.x -= ShellStyle.outerRadius; shape.size.width += ShellStyle.outerRadius
+        case .top: shape.size.height += ShellStyle.outerRadius
+        }
         ShellStyle.color.setFill()
         NSBezierPath(roundedRect: shape, xRadius: ShellStyle.outerRadius, yRadius: ShellStyle.outerRadius).fill()
     }
@@ -308,7 +323,9 @@ private final class ShellPanel: NSPanel {
 final class Shell {
     let barView: BarHost
     let backdropView: BackdropView
-    let corners = [CornerView(top: true), CornerView(top: false)]
+    let corners = [CornerView(.topLeft), CornerView(.bottomLeft)]
+    private let clan: Clan
+    private let reorder: Reorder
     private let bar: ShellPanel
     private let backdrop: ShellPanel
     private let cornerPanels: [ShellPanel]
@@ -317,6 +334,8 @@ final class Shell {
     private var coverID = 0
     /// Window frame the shell is laid out around right now, and the running animation towards it.
     private var shown = CGRect.zero
+    /// Where the list is right now. Changes together with `shown`, a little after the group's own setting.
+    private(set) var side = ListSide.left
     private var glide: Timer?
     private var heading: CGRect?
     /// The member window the panels are stacked around.
@@ -355,7 +374,8 @@ final class Shell {
     static var calm: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     init(clan: Clan, groups: Groups) {
-        let reorder = Reorder(clan: clan)
+        self.clan = clan
+        reorder = Reorder(clan: clan)
         barView = BarHost(rootView: BarView(clan: clan, groups: groups, reorder: reorder))
         barView.sizingOptions = [] // the size comes from the member window, not from the content
         backdropView = BackdropView(clan: clan)
@@ -392,7 +412,7 @@ final class Shell {
         if animated, glide != nil, heading == window, alone == !occupied { return } // on its way there
         stopGlide()
         let from = shown
-        guard animated, !Self.calm, !veiled, from != window, !from.isEmpty else { return lay(around: window, occupied: occupied) }
+        guard animated, !Self.calm, !veiled, from != window, !from.isEmpty, side == clan.state.side else { return lay(around: window, occupied: occupied) }
         glide(to: window) { [weak self] x in
             self?.lay(around: x < 1 ? Layout.mix(from, window, x) : window, occupied: occupied)
         }
@@ -417,7 +437,7 @@ final class Shell {
 
     /// Moves the group: a picture of it follows the mouse, see `DragFrame`, while the panels and the
     /// member window wait out of sight. They are put in place on release. `press` was on the list or
-    /// the backdrop, which share their lower left corner.
+    /// the backdrop.
     private func drag(_ clan: Clan, press: NSEvent) -> Bool {
         guard !dragging else { return false }
         clan.beginDrag()
@@ -427,12 +447,17 @@ final class Shell {
         cover(nil)
         if !alone { raise(true, around: nil) }
         dragging = true
-        let h = Clan.primaryHeight, held = press.locationInWindow, size = bar.frame.size
-        let group = Layout.flip(Layout.bar(beside: shown).union(shown), primaryHeight: h)
+        let h = Clan.primaryHeight, side = side
+        let group = Layout.flip(Layout.group(around: shown, side), primaryHeight: h)
+        let pressed = press.window?.convertPoint(toScreen: press.locationInWindow) ?? NSEvent.mouseLocation
+        let held = NSPoint(x: pressed.x - group.minX, y: pressed.y - group.minY)
+        // Within the picture, from its lower left corner.
+        let place = Layout.window(in: CGRect(origin: .zero, size: group.size), side)
+        let inside = Layout.flip(place, primaryHeight: group.height), list = Layout.flip(Layout.bar(beside: place, side), primaryHeight: group.height)
         let icon = clan.state.members.first { $0.id == clan.activeID }.map { NSWorkspace.shared.icon(forFile: $0.path) }
         let content = alone ? backdropView.hint
-            : (icon?.layerContents(forContentsScale: 2), NSRect(x: (group.width + Layout.barWidth) / 2 - 36, y: group.height / 2 - 36, width: 72, height: 72))
-        let picture = DragFrame(group, list: listPicture ?? barView.picture(), content: content, level: .floating)
+            : (icon?.layerContents(forContentsScale: 2), NSRect(x: inside.midX - 36, y: inside.midY - 36, width: 72, height: 72))
+        let picture = DragFrame(group, list: (listPicture ?? barView.picture(), list), content: content, level: .floating)
         dragFrame = picture
         // Once the picture is on screen in their place.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self, weak clan] in
@@ -450,8 +475,7 @@ final class Shell {
             t.invalidate()
             self.release = nil
             self.veil(true, over: 0)
-            let list = Layout.flip(NSRect(origin: origin, size: size), primaryHeight: h)
-            self.shown.origin = CGPoint(x: list.maxX, y: list.minY)
+            self.shown.origin = Layout.window(in: Layout.flip(NSRect(origin: origin, size: group.size), primaryHeight: h), side).origin
             clan.endDrag(at: self.shown.origin, slide: { [weak self] in self?.slide(to: $0) ?? 0 }) { [weak self] in self?.endDrag() }
         }
         release = t
@@ -461,12 +485,12 @@ final class Shell {
 
     /// Dropped out of reach: the picture glides to where the group will be. Returns how long it takes.
     private func slide(to window: CGRect) -> TimeInterval {
-        let from = shown
+        let from = shown, side = side
         guard dragging, !Self.calm, Self.apart(from, window) else { return 0 }
         shown = window
         glide(to: nil) { [weak self] x in
-            let list = Layout.bar(beside: Layout.mix(from, CGRect(origin: window.origin, size: from.size), x))
-            self?.dragFrame?.move(to: Layout.flip(list, primaryHeight: Clan.primaryHeight).origin)
+            let group = Layout.group(around: Layout.mix(from, CGRect(origin: window.origin, size: from.size), x), side)
+            self?.dragFrame?.move(to: Layout.flip(group, primaryHeight: Clan.primaryHeight).origin)
         }
         return Self.glideTime
     }
@@ -545,13 +569,24 @@ final class Shell {
 
     /// Where each panel belongs around `shown`, in Accessibility coordinates.
     private func layout(occupied: Bool) -> [(panel: ShellPanel, frame: CGRect)] {
-        let window = shown, list = Layout.bar(beside: window), r = ShellStyle.innerRadius
+        Array(zip([backdrop, bar] + cornerPanels, layout(around: shown, occupied: occupied)))
+    }
+
+    /// Of the backdrop, the list and the two corners.
+    func layout(around window: CGRect, occupied: Bool) -> [CGRect] {
+        let list = Layout.bar(beside: window, side), r = ShellStyle.innerRadius
         var back = list.union(window)
-        // The member casts its own shadow on the right; ours is only needed on the left.
-        if occupied { back.size.width = list.width + ShellStyle.overlap }
-        return [(backdrop, back), (bar, list),
-                (cornerPanels[0], CGRect(x: window.minX, y: window.minY, width: r, height: r)),
-                (cornerPanels[1], CGRect(x: window.minX, y: window.maxY - r, width: r, height: r))]
+        let other: CGPoint
+        // The member casts its own shadow on the other sides; ours is only needed around the list.
+        switch side {
+        case .left:
+            if occupied { back.size.width = list.width + ShellStyle.overlap }
+            other = CGPoint(x: window.minX, y: window.maxY - r)
+        case .top:
+            if occupied { back.size.height = list.height + ShellStyle.overlap }
+            other = CGPoint(x: window.maxX - r, y: window.minY)
+        }
+        return [back, list] + [window.origin, other].map { CGRect(origin: $0, size: CGSize(width: r, height: r)) }
     }
 
     /// macOS may still move a panel once it has been placed. AppKit is not told, see `ShellPanel.sendEvent`,
@@ -742,6 +777,11 @@ final class Shell {
     private func lay(around window: CGRect, occupied: Bool) {
         setAlone(!occupied)
         shown = window
+        if side != clan.state.side {
+            side = clan.state.side
+            (reorder.side, backdropView.side, coverView.side) = (side, side, side)
+            corners[1].corner = side == .left ? .bottomLeft : .topRight
+        }
         let h = Clan.primaryHeight
         func set(_ p: ShellPanel, _ f: CGRect) {
             let f = Layout.flip(f, primaryHeight: h)

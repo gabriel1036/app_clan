@@ -1,19 +1,38 @@
 import CoreGraphics
 
+/// Which side of the member window the app list is on: a column of icons, or a row of tabs.
+public enum ListSide: String, CaseIterable, Identifiable {
+    case left, top
+    public var id: Self { self }
+    public var thickness: CGFloat { self == .left ? 52 : 36 }
+    /// How far the member window is from the upper left corner of the group.
+    var offset: CGSize { self == .left ? CGSize(width: thickness, height: 0) : CGSize(width: 0, height: thickness) }
+}
+
+/// How a row of tabs shares the room it has.
+public struct TabRow: Equatable {
+    /// Of each tab.
+    public let width: CGFloat
+    /// Of the part that shows them. The tabs together may be wider and are scrolled then.
+    public let visible: CGFloat
+    /// Whether there is room for more than the icon.
+    public var showsTitles: Bool { width >= 72 }
+    public static let spacing: CGFloat = 2, widest: CGFloat = 200, narrowest: CGFloat = 34
+
+    /// All tabs are equally wide: first they shrink, then only their icons are left, then they scroll.
+    public init(count: Int, room: CGFloat) {
+        let n = CGFloat(max(count, 1)), gaps = (n - 1) * Self.spacing
+        width = min(max(((room - gaps) / n).rounded(.down), Self.narrowest), Self.widest)
+        visible = count == 0 ? 0 : min(n * width + gaps, max(room, Self.narrowest))
+    }
+}
+
 /// Geometry in Accessibility coordinates: origin at the primary screen's top-left, y grows down.
 ///
 /// The app list lies along one side of the member window and is as long as that side, so the group's
 /// outline is one rectangle.
 public enum Layout {
-    /// Which side of the member window the app list is on: a column of icons, or a row of tabs.
-    public enum Side: String, CaseIterable, Identifiable {
-        case left, top
-        public var id: Self { self }
-        public var thickness: CGFloat { self == .left ? 52 : 36 }
-        /// How far the member window is from the upper left corner of the group.
-        var offset: CGSize { self == .left ? CGSize(width: thickness, height: 0) : CGSize(width: 0, height: thickness) }
-    }
-
+    public typealias Side = ListSide
     public static let barWidth = Side.left.thickness
 
     /// Converts between Accessibility and AppKit coordinates (the conversion is its own inverse).
@@ -158,26 +177,6 @@ public enum Layout {
     public static func initialWindow(in screen: CGRect, _ side: Side = .left) -> CGRect {
         let room = Self.window(in: screen, side), w = min(1100, room.width - 40), h = min(760, room.height - 40)
         return CGRect(x: room.midX - w / 2, y: room.midY - h / 2, width: w, height: h)
-    }
-
-    // MARK: Tabs
-
-    /// How a row of tabs shares the room it has.
-    public struct Tabs: Equatable {
-        /// Of each tab.
-        public let width: CGFloat
-        /// Of the part that shows them. The tabs together may be wider and are scrolled then.
-        public let visible: CGFloat
-        /// Whether there is room for more than the icon.
-        public var showsTitles: Bool { width >= 72 }
-        public static let spacing: CGFloat = 2, widest: CGFloat = 200, narrowest: CGFloat = 34
-
-        /// All tabs are equally wide: first they shrink, then only their icons are left, then they scroll.
-        public init(count: Int, room: CGFloat) {
-            let n = CGFloat(max(count, 1)), gaps = (n - 1) * Self.spacing
-            width = min(max(((room - gaps) / n).rounded(.down), Self.narrowest), Self.widest)
-            visible = count == 0 ? 0 : min(n * width + gaps, max(room, Self.narrowest))
-        }
     }
 
     // MARK: Mission Control

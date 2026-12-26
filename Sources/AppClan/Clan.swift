@@ -24,6 +24,8 @@ final class Clan: ObservableObject {
     @Published private(set) var lockedIDs: Set<String> = []
     @Published private(set) var canReadDock = false
     @Published private(set) var freeWindows: [FreeWindow] = []
+    /// Titles of the members' windows as last read, for the tabs. Kept in memory only.
+    @Published private(set) var titles: [String: String] = [:]
 
     /// Lays the shell around a member window (Accessibility coordinates). `occupied` is false
     /// while the place is empty.
@@ -109,14 +111,14 @@ final class Clan: ObservableObject {
     private var knownScreens = NSScreen.screens.map(\.frame)
     /// Until then, changes of the window belong to a double click on its header.
     private var zoomingUntil = Date.distantPast
-    private var levelCheckPlanned = false
+    private var levelCheckPlanned = false, titleCheckPlanned = false
     private var canSave = true
 
-    /// `frame`: where a new group goes; a saved group knows its place.
-    init(store: ClanStore, hidden: HiddenApps, frame: CGRect? = nil) {
+    /// `frame` and `side`: where a new group goes; a saved group knows its place.
+    init(store: ClanStore, hidden: HiddenApps, frame: CGRect? = nil, side: ListSide = .left) {
         self.store = store
         self.hidden = hidden
-        do { state = try store.load() ?? ClanState() } catch {
+        do { state = try store.load() ?? ClanState(side: side) } catch {
             state = ClanState()
             canSave = false // never overwrite a file we could not read
             log.error("cannot read saved group: \(error.localizedDescription, privacy: .public)")
@@ -183,7 +185,27 @@ final class Clan: ObservableObject {
 
     /// Where the member windows go, on whichever screen the group was last on.
     var targetFrame: CGRect {
-        state.frame.map(Self.resting) ?? Layout.initialWindow(in: Self.screen(containing: nil))
+        state.frame.map { Self.resting($0, side) } ?? Layout.initialWindow(in: Self.screen(containing: nil), side)
+    }
+
+    private var side: ListSide { state.side }
+
+    /// Moves the app list to another side. The outline of the group stays, the member window makes room.
+    func setSide(_ new: ListSide) {
+        guard new != side, !dragging else { return }
+        let turn = {
+            guard !self.dragging else { return }
+            let group = Layout.group(around: self.targetFrame, self.side)
+            self.state.side = new
+            self.state.frame = Self.resting(Layout.window(in: group, new), new)
+            self.save()
+            guard let id = self.activeID, self.window != nil else { self.placeShell?(self.targetFrame, false, false); return }
+            self.select(id, covered: false) // also brings the shell back into sight
+        }
+        guard window != nil else { return turn() }
+        // Out of sight meanwhile: window and shell cannot change in the same instant.
+        conceal(true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: turn)
     }
 
     // MARK: Membership
@@ -260,6 +282,13 @@ final class Clan: ObservableObject {
         if let name = m.customName { return name }
         guard !siblings(of: m).isEmpty else { return nil }
         let t = WindowTitle.short(m.title ?? "", app: m.name)
+        return t.isEmpty ? m.name : t
+    }
+
+    /// What a tab says: like a browser's, the window's title, unless the user gave it a name.
+    func tabTitle(_ m: Member) -> String {
+        if let name = m.customName { return name }
+        let t = WindowTitle.short(titles[m.id] ?? m.title ?? "", app: m.name)
         return t.isEmpty ? m.name : t
     }
 
@@ -492,7 +521,9 @@ final class Clan: ObservableObject {
     }
 
     private func observe(_ pid: pid_t) {
-        observer = WindowObserver(pid: pid) { [weak self] in self?.windowChanged(pid) }
+        observer = WindowObserver(pid: pid, titleChanged: side == .top ? { [weak self] in self?.titleChanged() } : nil) { [weak self] in
+            self?.windowChanged(pid)
+        }
     }
 
     private func place(_ f: CGRect, animated: Bool = false) {
@@ -504,9 +535,11 @@ final class Clan: ObservableObject {
     /// but stays on screen when the window was zoomed or tiled and leaves no room for it.
     private var besideList: CGRect {
         let screen = Self.screen(containing: windowFrame)
-        if NSEvent.pressedMouseButtons & 1 != 0, !Layout.fills(windowFrame, screen) { return windowFrame }
-        guard Layout.needsRoom(windowFrame, before: restingSize, in: screen) else { return windowFrame }
-        return Layout.besideList(windowFrame, in: screen)
+        if NSEvent.pressedMouseButtons & 1 != 0, !Layout.fills(windowFrame, screen, side) { return windowFrame }
+        // Dropped against the menu bar, a window leaves no room for tabs until it has moved down.
+        let atTop = side == .top && windowFrame.minY < Layout.window(in: screen, side).minY
+        guard atTop || Layout.needsRoom(windowFrame, before: restingSize, in: screen, side) else { return windowFrame }
+        return Layout.besideList(windowFrame, in: screen, side)
     }
 
     /// Makes room for the list, and keeps the group within reach. `asked`: the frame the window was
@@ -515,10 +548,11 @@ final class Clan: ObservableObject {
         guard let f = AX.frame(w) else { return nil }
         let (fitted, slides) = DispatchQueue.main.sync { () -> (CGRect, Bool) in
             let screen = Self.screen(containing: f)
-            let fits = if let asked { f.size != asked.size && Layout.fit(asked, in: screen) == asked }
-                else { Layout.needsRoom(f, before: self.restingSize, in: screen) }
-            let fitted = fits ? Layout.fit(f, in: screen) : Self.resting(f)
-            let slides = self.attached && fitted != f && (asked == nil || Layout.fills(f, screen)) && !Shell.calm
+            let side = self.side
+            let fits = if let asked { f.size != asked.size && Layout.fit(asked, in: screen, side) == asked }
+                else { Layout.needsRoom(f, before: self.restingSize, in: screen, side) }
+            let fitted = fits ? Layout.fit(f, in: screen, side) : Self.resting(f, side)
+            let slides = self.attached && fitted != f && (asked == nil || Layout.fills(f, screen, side)) && !Shell.calm
             if slides { self.ignoreUntil = Date() + 0.5 }
             if slides, asked == nil { self.place(fitted, animated: true) } // side by side with the window
             return (fitted, slides)
@@ -750,7 +784,7 @@ final class Clan: ObservableObject {
         held = false
         guard let w = window, let pid = activeID.flatMap(app)?.processIdentifier else {
             // An empty group, or the app quit meanwhile.
-            let target = Self.resting(CGRect(origin: origin, size: targetFrame.size))
+            let target = Self.resting(CGRect(origin: origin, size: targetFrame.size), side)
             DispatchQueue.main.asyncAfter(deadline: .now() + slide(target)) {
                 // An app that was starting is there now.
                 guard self.window == nil else { return self.endDrag(at: target.origin, slide: { _ in 0 }, uncover: uncover) }
@@ -766,7 +800,7 @@ final class Clan: ObservableObject {
             return
         }
         let gen = generation, behind = windowsBehind, started = Date()
-        let target = Self.resting(CGRect(origin: origin, size: windowFrame.size))
+        let target = Self.resting(CGRect(origin: origin, size: windowFrame.size), side)
         queue.asyncAfter(deadline: .now() + slide(target)) {
             AX.setFrame(w, target)
             let actual = AX.frame(w) ?? target
@@ -797,15 +831,15 @@ final class Clan: ObservableObject {
         let now = NSScreen.screens.map(\.frame)
         guard now != knownScreens, screens != nil, !dragging else { return } // also sent for the Dock
         knownScreens = now
-        let f = currentFrame, target = Layout.fit(f, in: Self.screen(containing: f))
-        state.frame = Layout.fit(CGRect(origin: target.origin, size: targetFrame.size), in: Self.screen(containing: target))
+        let f = currentFrame, target = Layout.fit(f, in: Self.screen(containing: f), side)
+        state.frame = Layout.fit(CGRect(origin: target.origin, size: targetFrame.size), in: Self.screen(containing: target), side)
         save()
         guard let w = window else { placeShell?(targetFrame, false, true); return }
         queue.async {
             guard !AX.isFullScreen(w) else { return }
             let now = AX.frame(w) ?? f
             let to = DispatchQueue.main.sync { () -> CGRect in
-                let to = Layout.fit(now, in: Self.screen(containing: now))
+                let to = Layout.fit(now, in: Self.screen(containing: now), self.side)
                 if self.window == w, to != now { self.ignoreUntil = Date() + 0.5; self.place(to, animated: true) }
                 return to
             }
@@ -923,7 +957,7 @@ final class Clan: ObservableObject {
                     self.place(f, animated: true)
                     self.restack()
                 } else if f != self.windowFrame {
-                    let fills = Layout.fills(f, Self.screen(containing: f))
+                    let fills = Layout.fills(f, Self.screen(containing: f), self.side)
                     self.place(f, animated: fills || Date() < self.zoomingUntil)
                     if several { self.queue.async { Self.align(behind.map(\.window), to: f) } }
                     self.settleSoon(after: fills ? 0.08 : 0.35) // make room for the list at once
@@ -986,8 +1020,8 @@ final class Clan: ObservableObject {
         }
         // Not found while it changes size: the list must stay above it just then.
         guard let number else { return }
-        var list = Layout.bar(beside: besideList)
-        list.size.width += ShellStyle.innerRadius
+        var list = Layout.bar(beside: besideList, side)
+        if side == .left { list.size.width += ShellStyle.innerRadius } else { list.size.height += ShellStyle.innerRadius }
         let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         let inFront = all.prefix { $0[kCGWindowNumber as String] as? CGWindowID != number }
         let covered = inFront.contains { w in
@@ -1007,6 +1041,26 @@ final class Clan: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
             self?.levelCheckPlanned = false
             self?.updateLevel()
+        }
+    }
+
+    /// A tab follows its page at once. Some apps change their title many times a second.
+    private func titleChanged() {
+        guard side == .top, !titleCheckPlanned else { return }
+        titleCheckPlanned = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self else { return }
+            self.titleCheckPlanned = false
+            guard let m = self.activeID.flatMap(self.member) else { return }
+            let windows = self.state.members(of: m.bundleID).compactMap { m in self.bound[m.id].map { (id: m.id, window: $0) } }
+            self.scanQueue.async {
+                let read = windows.map { ($0.id, AX.title($0.window)) }
+                DispatchQueue.main.async {
+                    var next = self.titles
+                    for (id, t) in read where self.bound[id] != nil && !t.isEmpty { next[id] = t }
+                    if self.side == .top, next != self.titles { self.titles = next }
+                }
+            }
         }
     }
 
@@ -1071,7 +1125,7 @@ final class Clan: ObservableObject {
                 self.scanning = false
                 guard !self.tokens.isEmpty else { return }
                 for id in gone where self.bound[id] == known[id] { self.bound[id] = nil }
-                var free: [FreeWindow] = [], closed: Set<String> = [], next = self.state
+                var free: [FreeWindow] = [], closed: Set<String> = [], next = self.state, titles: [String: String] = [:]
                 for a in found {
                     let members = self.state.members(of: a.id)
                     guard let first = members.first else { continue }
@@ -1096,10 +1150,18 @@ final class Clan: ObservableObject {
                             next.setTitle(t, of: m.id)
                         }
                     }
+                    if self.side == .top {
+                        for m in members {
+                            guard let w = self.bound[m.id] ?? self.expected[m.id] else { continue }
+                            // An app too busy to answer keeps its title.
+                            titles[m.id] = a.windows.first { $0.window == w }?.title ?? self.titles[m.id]
+                        }
+                    }
                     free += rest.map { FreeWindow(id: Int(bitPattern: CFHash($0.window)), window: $0.window, bundleID: a.id, app: first.name, title: $0.title) }
                 }
                 if next != self.state { self.state = next; self.save() }
                 if free != self.freeWindows { self.freeWindows = free }
+                if titles != self.titles { self.titles = titles }
                 if closed != self.closedIDs { self.closedIDs = closed; self.refreshRunning() }
                 self.checkNewApps(found.filter { !$0.windows.isEmpty }.map(\.id))
             }
@@ -1170,11 +1232,11 @@ final class Clan: ObservableObject {
     static var primaryHeight: CGFloat { NSScreen.screens.first?.frame.height ?? 0 }
 
     /// Where a window left at `f` stays: within reach, and not where its app would move it away.
-    static func resting(_ f: CGRect) -> CGRect {
+    static func resting(_ f: CGRect, _ side: ListSide) -> CGRect {
         let screens = NSScreen.screensHaveSeparateSpaces
             ? NSScreen.screens.map { (frame: Layout.flip($0.frame, primaryHeight: primaryHeight), scale: $0.backingScaleFactor) } : []
         let r = Layout.agreed(f, screens: screens)
-        return Layout.reachable(r, in: screen(containing: r))
+        return Layout.reachable(r, in: screen(containing: r), side)
     }
 
     /// Usable area of the screen holding most of `r`, in Accessibility coordinates.
@@ -1199,6 +1261,7 @@ extension Clan {
             state.add(Member(bundleID: id, name: id, path: p))
         }
         if let m = state.members.first { state.rename(m.id, to: "Work") }
+        titles = ["com.apple.MobileSMS": "Family", "com.apple.Notes": "Shopping list"]
         if let m = state.members.last { // two windows of one app
             state.setTitle("To-do list", of: m.id)
             state.add(Member(bundleID: m.bundleID, name: m.name, path: m.path, key: "2", title: "main.swift — app_clan"))

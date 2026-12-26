@@ -10,24 +10,52 @@ struct BarView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        list
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                // Any empty spot moves the group, like a title bar.
+                let r = ShellStyle.outerRadius, left = reorder.side == .left
+                DragArea(clan: clan)
+                    .background(Color(nsColor: ShellStyle.color))
+                    .clipShape(UnevenRoundedRectangle(topLeadingRadius: r, bottomLeadingRadius: left ? r : 0, topTrailingRadius: left ? 0 : r))
+            }
+            .overlay {
+                if dropping {
+                    RoundedRectangle(cornerRadius: 12).stroke(clan.state.accent, lineWidth: 2)
+                        .padding(reorder.side == .left ? 5 : 3).allowsHitTesting(false)
+                }
+            }
+            .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
+                for p in providers {
+                    _ = p.loadObject(ofClass: URL.self) { url, _ in
+                        if let url { DispatchQueue.main.async { clan.add(url: url) } }
+                    }
+                }
+                return true
+            }
+    }
+
+    /// Goes by what the shell shows, so that view and window turn together.
+    @ViewBuilder private var list: some View {
+        switch reorder.side {
+        case .left: column
+        case .top: GeometryReader { row($0.size.width) }
+        }
+    }
+
+    // MARK: Icons on the left
+
+    private var column: some View {
         VStack(spacing: 0) {
             ViewThatFits(in: .vertical) {
-                members
+                icons
                 ScrollViewReader { list in
-                    ScrollView(showsIndicators: false) { members }
-                        // A new app is as a rule the last one: show it right above the add button.
-                        .onChange(of: clan.state.members.map(\.id)) { old, new in
-                            if let added = new.first(where: { !old.contains($0) }) { list.scrollTo(added) }
-                        }
-                        .onReceive(reorder.reveal) { i in
-                            guard clan.state.members.indices.contains(i) else { return }
-                            withAnimation(Reorder.animation) { list.scrollTo(clan.state.members[i].id) }
-                        }
+                    ScrollView(showsIndicators: false) { icons }.modifier(Reveal(clan: clan, reorder: reorder, list: list))
                 }
             }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { reorder.visible = $0 }
             // The place the next app will take. Outside the scrolling list, so it is always in reach.
-            AddMenu(clan: clan, groups: groups)
+            AddMenu(clan: clan, groups: groups, icon: MemberButton.icon, size: CGSize(width: Layout.barWidth, height: MemberButton.height))
                 .padding(.top, clan.state.members.isEmpty ? 0 : MemberButton.spacing)
             if clan.state.members.isEmpty {
                 Text("or\ndrag apps\nhere").font(.system(size: 9)).multilineTextAlignment(.center).fixedSize()
@@ -35,75 +63,149 @@ struct BarView: View {
             }
             Spacer(minLength: 8)
             if !clan.lockedIDs.isEmpty {
-                Button { AX.canControl(clan.lockedApps, ask: true) } label: {
+                AllowButton(clan: clan) {
                     VStack(spacing: 2) {
                         Image(systemName: "lock.trianglebadge.exclamationmark").font(.system(size: 17))
                         Text("Allow").font(.system(size: 9)).fixedSize()
-                    }.foregroundStyle(.orange).frame(width: Layout.barWidth, height: 44).contentShape(Rectangle())
+                    }.frame(width: Layout.barWidth, height: 44)
                 }
-                .buttonStyle(.plain)
-                .help("Let App Clan arrange the windows of the apps with a lock")
             }
             MoreMenu(clan: clan, groups: groups)
                 .padding(2)
                 .background(.primary.opacity(0.07), in: Circle())
                 .padding(.bottom, 12)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            // Any empty spot moves the group, like a title bar.
-            DragArea(clan: clan)
-                .background(Color(nsColor: ShellStyle.color))
-                .clipShape(UnevenRoundedRectangle(topLeadingRadius: ShellStyle.outerRadius, bottomLeadingRadius: ShellStyle.outerRadius))
-        }
-        .overlay { if dropping { RoundedRectangle(cornerRadius: 12).stroke(clan.state.accent, lineWidth: 2).padding(5).allowsHitTesting(false) } }
-        .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
-            for p in providers {
-                _ = p.loadObject(ofClass: URL.self) { url, _ in
-                    if let url { DispatchQueue.main.async { clan.add(url: url) } }
-                }
-            }
-            return true
-        }
     }
 
-    private var members: some View {
+    private var icons: some View {
         VStack(spacing: MemberButton.spacing) {
             ForEach(Array(clan.state.members.enumerated()), id: \.element.id) { i, m in
-                let lifted = reorder.held && reorder.id == m.id
-                MemberButton(clan: clan, member: m, index: i)
-                    .scaleEffect(lifted ? 1.12 : 1)
-                    .shadow(color: .black.opacity(lifted ? 0.3 : 0), radius: 5, y: 2)
-                    .modifier(Shift(y: reorder.shift(i, id: m.id), instant: lifted))
-                    .zIndex(reorder.id == m.id ? 1 : 0)
+                MemberButton(clan: clan, member: m, index: i).modifier(Movable(reorder: reorder, index: i, id: m.id))
             }
         }
         .frame(maxWidth: .infinity)
-        .overlay(alignment: .topTrailing) { marker }
+        .overlay(alignment: .topTrailing) {
+            // On the edge shared with the member window.
+            marker(CGSize(width: 4, height: 28), step: MemberButton.height + MemberButton.spacing, item: MemberButton.height).padding(.trailing, 3)
+        }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { reorder.list = $0 }
         .padding(.top, 12)
     }
-}
 
-private extension BarView {
+    // MARK: Tabs on top
+
+    private static let end: CGFloat = 6, add = CGSize(width: 30, height: ListSide.top.thickness), more: CGFloat = 28, allow: CGFloat = 76
+    /// Always left free, to take hold of the group.
+    private static let handle: CGFloat = 24
+
+    private func row(_ width: CGFloat) -> some View {
+        let locked = !clan.lockedIDs.isEmpty, count = clan.state.members.count
+        let metrics = TabRow(count: count, room: width - 2 * Self.end - Self.add.width - Self.handle - Self.more - (locked ? Self.allow : 0))
+        return HStack(spacing: 0) {
+            ScrollViewReader { list in
+                ScrollView(.horizontal, showsIndicators: false) { tabs(metrics) }
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                    .modifier(Reveal(clan: clan, reorder: reorder, list: list))
+            }
+            .frame(width: metrics.visible)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { reorder.visible = $0 }
+            // Next to the last tab, as in a browser.
+            AddMenu(clan: clan, groups: groups, icon: 26, size: Self.add)
+            if count == 0 {
+                Text("or drag apps here").font(.system(size: 11)).lineLimit(1).foregroundStyle(.secondary).allowsHitTesting(false)
+            }
+            Spacer(minLength: 0)
+            if locked {
+                AllowButton(clan: clan) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "lock.trianglebadge.exclamationmark").font(.system(size: 13))
+                        Text("Allow").font(.system(size: 11)).lineLimit(1)
+                    }.frame(maxWidth: Self.allow, maxHeight: .infinity)
+                }
+            }
+            MoreMenu(clan: clan, groups: groups)
+        }
+        .padding(.horizontal, Self.end)
+        .onChange(of: metrics.width, initial: true) { reorder.tab = metrics.width }
+    }
+
+    private func tabs(_ metrics: TabRow) -> some View {
+        HStack(spacing: TabRow.spacing) {
+            ForEach(Array(clan.state.members.enumerated()), id: \.element.id) { i, m in
+                TabButton(clan: clan, member: m, index: i, width: metrics.width, showsTitle: metrics.showsTitles)
+                    .modifier(Movable(reorder: reorder, index: i, id: m.id))
+            }
+        }
+        .overlay(alignment: .bottomLeading) {
+            marker(CGSize(width: metrics.showsTitles ? 28 : 18, height: 3), step: metrics.width + TabRow.spacing, item: metrics.width)
+        }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { reorder.list = $0 }
+    }
+
     /// Sits on the edge shared with the member window, points at the active member and slides
     /// from one to the next.
-    @ViewBuilder var marker: some View {
+    @ViewBuilder private func marker(_ size: CGSize, step: CGFloat, item: CGFloat) -> some View {
         if let i = clan.state.members.firstIndex(where: { $0.id == clan.activeID }) {
-            Capsule().fill(clan.state.accent).frame(width: 4, height: 28).padding(.trailing, 3)
-                .offset(y: CGFloat(i) * Reorder.step + (MemberButton.height - 28) / 2)
+            let left = reorder.side == .left, start = CGFloat(i) * step + (item - (left ? size.height : size.width)) / 2
+            Capsule().fill(clan.state.accent).frame(width: size.width, height: size.height)
+                .offset(x: left ? 0 : start, y: left ? start : 0)
                 .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: clan.activeID)
-                .modifier(Shift(y: reorder.shift(i, id: clan.activeID ?? ""), instant: reorder.held && reorder.id == clan.activeID))
+                .modifier(Shift(by: reorder.shift(i, id: clan.activeID ?? ""), side: reorder.side, instant: reorder.held && reorder.id == clan.activeID))
                 .allowsHitTesting(false)
         }
     }
 }
 
+/// Scrolls to what the user should see.
+private struct Reveal: ViewModifier {
+    @ObservedObject var clan: Clan
+    let reorder: Reorder, list: ScrollViewProxy
+    func body(content: Content) -> some View {
+        content
+            // A new app is as a rule the last one: show it next to the add button.
+            .onChange(of: clan.state.members.map(\.id)) { old, new in
+                if let added = new.first(where: { !old.contains($0) }) { list.scrollTo(added) }
+            }
+            // It may have been chosen with a shortcut.
+            .onChange(of: clan.activeID) { _, id in
+                if let id, !reorder.held { withAnimation(Reorder.animation) { list.scrollTo(id) } }
+            }
+            .onReceive(reorder.reveal) { i in
+                guard clan.state.members.indices.contains(i) else { return }
+                withAnimation(Reorder.animation) { list.scrollTo(clan.state.members[i].id) }
+            }
+    }
+}
+
+/// An icon or tab that follows the mouse, or makes room for the one that does.
+private struct Movable: ViewModifier {
+    @ObservedObject var reorder: Reorder
+    let index: Int, id: String
+    func body(content: Content) -> some View {
+        let lifted = reorder.held && reorder.id == id
+        content
+            .scaleEffect(lifted ? (reorder.side == .left ? 1.12 : 1.04) : 1)
+            .shadow(color: .black.opacity(lifted ? 0.3 : 0), radius: reorder.side == .left ? 5 : 3, y: reorder.side == .left ? 2 : 1)
+            .modifier(Shift(by: reorder.shift(index, id: id), side: reorder.side, instant: lifted))
+            .zIndex(reorder.id == id ? 1 : 0)
+    }
+}
+
 /// `instant`: under the mouse, which no animation may lag behind.
 private struct Shift: ViewModifier {
-    let y: CGFloat, instant: Bool
+    let by: CGFloat, side: ListSide, instant: Bool
     func body(content: Content) -> some View {
-        content.offset(y: y).transaction(value: y) { if instant { $0.animation = nil } }
+        content.offset(x: side == .top ? by : 0, y: side == .left ? by : 0).transaction(value: by) { if instant { $0.animation = nil } }
+    }
+}
+
+private struct AllowButton<Label: View>: View {
+    @ObservedObject var clan: Clan
+    @ViewBuilder let label: Label
+    var body: some View {
+        Button { AX.canControl(clan.lockedApps, ask: true) } label: { label.foregroundStyle(.orange).contentShape(Rectangle()) }
+            .buttonStyle(.plain)
+            .help("Let App Clan arrange the windows of the apps with a lock")
     }
 }
 
@@ -111,13 +213,7 @@ struct MemberButton: View {
     @ObservedObject var clan: Clan
     let member: Member
     let index: Int
-    @ObservedObject private var hotKeys = HotKeys.shared
     static let height: CGFloat = 50, spacing: CGFloat = 4, icon: CGFloat = 34
-    private var fullName: String {
-        let window = member.title.flatMap { $0.isEmpty ? nil : $0 }
-        let own = [member.customName, member.name].compactMap { $0 }.joined(separator: " – ")
-        return window.map { "\(own): \($0)" } ?? own
-    }
 
     var body: some View {
         Button { clan.select(member.id) } label: {
@@ -134,26 +230,102 @@ struct MemberButton: View {
                 .frame(width: Layout.barWidth)
                 .frame(height: Self.height)
                 .overlay(alignment: .topTrailing) {
-                    if let badge = clan.badges[member.id] {
-                        Text(badge).font(.system(size: 10, weight: .bold)).foregroundStyle(.white).lineLimit(1)
-                            .padding(.horizontal, 5).padding(.vertical, 1).background(.red, in: Capsule()).padding(.trailing, 3)
-                    }
+                    if let badge = clan.badges[member.id] { Badge(text: badge, size: 10).padding(.trailing, 3) }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if clan.lockedIDs.contains(member.id) {
-                        Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(.white)
-                            .padding(4).background(.orange, in: Circle()).padding(.trailing, 5)
-                    }
+                    if clan.lockedIDs.contains(member.id) { Lock(size: 9).padding(.trailing, 5) }
                 }
                 .opacity(clan.runningIDs.contains(member.id) ? 1 : 0.5)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .modifier(MemberActions(clan: clan, member: member, index: index))
+    }
+}
+
+/// Like a browser's tab: icon, title and unread count, and × while the pointer is over it.
+private struct TabButton: View {
+    @ObservedObject var clan: Clan
+    let member: Member
+    let index: Int
+    let width: CGFloat, showsTitle: Bool
+    @State private var pointer = PointerWatch.State()
+    private static let close: CGFloat = 16
+
+    var body: some View {
+        let active = member.id == clan.activeID, badge = clan.badges[member.id]
+        Button { clan.select(member.id) } label: {
+            HStack(spacing: 6) {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: member.path))
+                    .resizable().frame(width: 18, height: 18)
+                    .overlay(alignment: .bottomTrailing) { if clan.lockedIDs.contains(member.id) { Lock(size: 6).offset(x: 4, y: 3) } }
+                if showsTitle {
+                    Text(verbatim: clan.tabTitle(member)).font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
+                        .foregroundStyle(active ? .primary : .secondary)
+                    Spacer(minLength: 0)
+                    if pointer.inside { Color.clear.frame(width: Self.close, height: 1) } else if let badge { Badge(text: badge, size: 10) }
+                }
+            }
+            .padding(.leading, showsTitle ? 8 : 0).padding(.trailing, showsTitle ? 6 : 0)
+            .frame(width: width, height: 28)
+            .overlay(alignment: .topTrailing) { if !showsTitle, let badge { Badge(text: badge, size: 8) } }
+            .background(.primary.opacity(active ? 0.1 : pointer.inside ? 0.05 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .opacity(clan.runningIDs.contains(member.id) ? 1 : 0.5)
+            .frame(height: ListSide.top.thickness)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background { PointerWatch { pointer = $0 } }
+        .overlay(alignment: .trailing) {
+            if showsTitle, pointer.inside {
+                Button { clan.remove(member.id) } label: {
+                    Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+                        .frame(width: Self.close, height: Self.close).background(.primary.opacity(0.08), in: Circle()).contentShape(Circle())
+                }
+                .buttonStyle(.plain).padding(.trailing, 6)
+                .help("Remove from Group").accessibilityLabel("Remove from Group")
+            }
+        }
+        .modifier(MemberActions(clan: clan, member: member, index: index))
+    }
+}
+
+private struct Badge: View {
+    let text: String, size: CGFloat
+    var body: some View {
+        Text(verbatim: text).font(.system(size: size, weight: .bold)).foregroundStyle(.white).lineLimit(1)
+            .padding(.horizontal, size / 2).padding(.vertical, 1).background(.red, in: Capsule())
+    }
+}
+
+private struct Lock: View {
+    let size: CGFloat
+    var body: some View {
+        Image(systemName: "lock.fill").font(.system(size: size)).foregroundStyle(.white)
+            .padding(size * 0.45).background(.orange, in: Circle())
+    }
+}
+
+/// What an icon and a tab have in common besides showing their app.
+private struct MemberActions: ViewModifier {
+    @ObservedObject var clan: Clan
+    let member: Member
+    let index: Int
+    @ObservedObject private var hotKeys = HotKeys.shared
+    private var fullName: String {
+        let window = (clan.titles[member.id] ?? member.title).flatMap { $0.isEmpty || $0 == member.name ? nil : $0 }
+        let own = [member.customName, member.name].compactMap { $0 }.joined(separator: " – ")
+        return window.map { "\(own): \($0)" } ?? own
+    }
+
+    func body(content: Content) -> some View {
+        let left = clan.state.side == .left
+        content
         .help([fullName, hotKeys.keys[.app(index)]?.label].compactMap { $0 }.joined(separator: "  "))
         .accessibilityLabel(fullName)
         // Dragging is out of reach for VoiceOver.
-        .accessibilityAction(named: "Move Up") { clan.move(member.id, by: -1) }
-        .accessibilityAction(named: "Move Down") { clan.move(member.id, by: 1) }
+        .accessibilityAction(named: left ? Text("Move Up") : Text("Move Left")) { clan.move(member.id, by: -1) }
+        .accessibilityAction(named: left ? Text("Move Down") : Text("Move Right")) { clan.move(member.id, by: 1) }
         .contextMenu {
             Button("Rename…") { RunLoop.main.perform(rename) }
             Divider()
@@ -170,11 +342,11 @@ struct MemberButton: View {
     }
 }
 
-private extension MemberButton {
+private extension MemberActions {
     func rename() {
-        let name = askName(member.customName, instead: member.title.map { WindowTitle.short($0, app: member.name) } ?? member.name,
+        let name = askName(member.customName, instead: (clan.titles[member.id] ?? member.title).map { WindowTitle.short($0, app: member.name) } ?? member.name,
                            title: String(localized: "Name for \(clan.caption(member) ?? member.name)"),
-                           info: String(localized: "The name appears below the icon in the list. Leave it empty to use the automatic name again."),
+                           info: String(localized: "The name appears in the list. Leave it empty to use the automatic name again."),
                            icon: NSWorkspace.shared.icon(forFile: member.path))
         if let name { clan.rename(member.id, to: name) }
     }
@@ -244,6 +416,7 @@ extension GroupColor {
 private struct AddMenu: View {
     @ObservedObject var clan: Clan
     @ObservedObject var groups: Groups
+    let icon: CGFloat, size: CGSize
     var body: some View {
         Menu {
             let ids = Set(clan.state.members.map(\.bundleID))
@@ -263,7 +436,7 @@ private struct AddMenu: View {
             }
             Button("Choose Another App…", action: choose)
         } label: { Image(systemName: "plus") }
-            .menuStyle(.button).buttonStyle(AddButtonStyle(icon: MemberButton.icon, height: MemberButton.height)).menuIndicator(.hidden).fixedSize()
+            .menuStyle(.button).buttonStyle(AddButtonStyle(icon: icon, size: size)).menuIndicator(.hidden).fixedSize()
             .help("Add an app to the group")
             .accessibilityLabel("Add an app to the group")
     }
@@ -305,6 +478,9 @@ private struct MoreMenu: View {
                 ForEach(GroupColor.allCases) { c in
                     Label { Text(verbatim: c.title) } icon: { Image(nsImage: c.dot) }.tag(GroupColor?.some(c))
                 }
+            }
+            Picker("List Position", selection: Binding(get: { clan.state.side }, set: { side in later { clan.setSide(side) } })) {
+                ForEach(ListSide.allCases) { Text(verbatim: $0.title).tag($0) }
             }
             if let g = groups.group(of: clan) {
                 Divider()

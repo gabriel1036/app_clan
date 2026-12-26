@@ -78,7 +78,7 @@ final class CoreTests: XCTestCase {
     }
 
     func testTabsAndWindowFormOneRectangle() {
-        for side in Layout.Side.allCases {
+        for side in ListSide.allCases {
             let w = CGRect(x: 400, y: 100, width: 900, height: 700)
             let bar = Layout.bar(beside: w, side), group = Layout.group(around: w, side)
             XCTAssertTrue(bar.intersection(w).isEmpty)
@@ -137,22 +137,21 @@ final class CoreTests: XCTestCase {
     }
 
     func testTabsShareTheRoom() {
-        typealias Tabs = Layout.Tabs
-        XCTAssertEqual(Tabs(count: 0, room: 500).visible, 0)
-        let few = Tabs(count: 3, room: 900)
-        XCTAssertEqual(few.width, Tabs.widest)
+        XCTAssertEqual(TabRow(count: 0, room: 500).visible, 0)
+        let few = TabRow(count: 3, room: 900)
+        XCTAssertEqual(few.width, TabRow.widest)
         XCTAssertEqual(few.visible, 604) // as wide as the tabs, so that what follows is next to them
-        let many = Tabs(count: 8, room: 900)
+        let many = TabRow(count: 8, room: 900)
         XCTAssertEqual(many.width, 110)
         XCTAssertTrue(many.showsTitles)
         XCTAssertLessThanOrEqual(many.visible, 900)
-        let crowded = Tabs(count: 16, room: 900)
+        let crowded = TabRow(count: 16, room: 900)
         XCTAssertFalse(crowded.showsTitles)
         XCTAssertLessThanOrEqual(crowded.visible, 900)
-        let scrolled = Tabs(count: 40, room: 900)
-        XCTAssertEqual(scrolled.width, Tabs.narrowest)
+        let scrolled = TabRow(count: 40, room: 900)
+        XCTAssertEqual(scrolled.width, TabRow.narrowest)
         XCTAssertEqual(scrolled.visible, 900)
-        XCTAssertEqual(Tabs(count: 5, room: -20).visible, Tabs.narrowest) // hardly any room at all
+        XCTAssertEqual(TabRow(count: 5, room: -20).visible, TabRow.narrowest) // hardly any room at all
     }
 
     func testMix() {
@@ -305,9 +304,18 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(s.title, "A")
     }
 
-    func testUnknownColorDoesNotSpoilTheFile() throws {
-        let s = try JSONDecoder().decode(ClanState.self, from: Data(#"{"color":"teal","members":[],"name":"x"}"#.utf8))
+    func testListPosition() throws {
+        XCTAssertEqual(ClanState().side, .left)
+        var s = ClanState(side: .top)
+        XCTAssertEqual(try JSONDecoder().decode(ClanState.self, from: JSONEncoder().encode(s)).side, .top)
+        s.side = .left
+        XCTAssertEqual(try JSONEncoder().encode(s), try JSONEncoder().encode(ClanState())) // nothing new for older versions
+    }
+
+    func testUnknownValuesDoNotSpoilTheFile() throws {
+        let s = try JSONDecoder().decode(ClanState.self, from: Data(#"{"color":"teal","members":[],"name":"x","position":"right"}"#.utf8))
         XCTAssertNil(s.tint)
+        XCTAssertEqual(s.side, .left)
         XCTAssertEqual(s.title, "x")
     }
 
@@ -361,6 +369,7 @@ final class CoreTests: XCTestCase {
         XCTAssertFalse(s.isClosed)
         XCTAssertNil(s.name)
         XCTAssertNil(s.tint)
+        XCTAssertEqual(s.side, .left)
         XCTAssertEqual(s.members.map(\.id), ["a"])
         s.isClosed = true
         XCTAssertTrue(try JSONDecoder().decode(ClanState.self, from: JSONEncoder().encode(s)).isClosed)

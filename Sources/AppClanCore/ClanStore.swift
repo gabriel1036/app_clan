@@ -37,6 +37,12 @@ public struct ClanState: Codable, Equatable {
         get { color.flatMap(GroupColor.init) }
         set { color = newValue?.rawValue }
     }
+    /// Which side the app list is on; as text for the same reason, and absent for the left one.
+    private var position: String?
+    public var side: Layout.Side {
+        get { position.flatMap(Layout.Side.init) ?? .left }
+        set { position = newValue == .left ? nil : newValue.rawValue }
+    }
     /// Absent in files written before there could be several groups.
     private var closed: Bool?
     /// The group is kept, but its window is not open.
@@ -44,7 +50,7 @@ public struct ClanState: Codable, Equatable {
         get { closed ?? false }
         set { closed = newValue ? true : nil }
     }
-    public init() {}
+    public init(side: Layout.Side = .left) { self.side = side }
 
     /// Without a name of its own, the members tell a group apart.
     public var title: String {

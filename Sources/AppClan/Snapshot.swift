@@ -3,8 +3,10 @@ import AppKit
 
 extension Shell {
     /// Draws the shell's real views around a stand-in member window, in their real stacking order.
-    func composedPreview(dark: Bool) -> NSImage {
-        let size = NSSize(width: 700, height: 460), win = NSRect(x: 130, y: 40, width: 530, height: 380)
+    func composedPreview(dark: Bool, windowWidth: CGFloat = 530) -> NSImage {
+        let size = NSSize(width: 700, height: 460), win = NSRect(x: 130, y: 40, width: windowWidth, height: side == .left ? 380 : 344)
+        // Where the panels go around it, turned upside down like the screen's own coordinates.
+        let places = layout(around: Layout.flip(win, primaryHeight: size.height), occupied: true).map { Layout.flip($0, primaryHeight: size.height) }
         func paint(_ v: NSView, _ f: NSRect) {
             v.setFrameSize(f.size)
             v.layoutSubtreeIfNeeded()
@@ -24,9 +26,8 @@ extension Shell {
         image.lockFocusFlipped(false)
         (dark ? NSColor(white: 0.25, alpha: 1) : NSColor(calibratedRed: 0.45, green: 0.6, blue: 0.75, alpha: 1)).setFill()
         NSRect(origin: .zero, size: size).fill()
-        let w = Layout.barWidth, r = ShellStyle.innerRadius
         backdropView.occupied = true
-        shadowed { paint(backdropView, NSRect(x: win.minX - w, y: win.minY, width: w + ShellStyle.overlap, height: win.height)) }
+        shadowed { paint(backdropView, places[0]) }
         let body = NSBezierPath(roundedRect: win, xRadius: 14, yRadius: 14)
         shadowed { (dark ? NSColor(white: 0.12, alpha: 1) : .white).setFill(); body.fill() }
         NSGraphicsContext.saveGraphicsState()
@@ -38,9 +39,7 @@ extension Shell {
             NSBezierPath(ovalIn: NSRect(x: win.minX + 9 + CGFloat(i) * 20, y: win.maxY - 21, width: 12, height: 12)).fill()
         }
         NSGraphicsContext.restoreGraphicsState()
-        paint(barView, NSRect(x: win.minX - w, y: win.minY, width: w, height: win.height))
-        paint(corners[0], NSRect(x: win.minX, y: win.maxY - r, width: r, height: r))
-        paint(corners[1], NSRect(x: win.minX, y: win.minY, width: r, height: r))
+        for (view, place) in zip([barView] + corners as [NSView], places.dropFirst()) { paint(view, place) }
         image.unlockFocus()
         return image
     }

@@ -1,15 +1,18 @@
 /* The keys are the English texts in the code. */
 "or\ndrag apps\nhere" = "hoặc\nkéo app\nvào đây";
+"or drag apps here" = "hoặc kéo app vào đây";
 "Allow" = "Cấp quyền";
 "Let App Clan arrange the windows of the apps with a lock" = "Cho App Clan xếp cửa sổ của các app có hình ổ khoá";
 "Move Up" = "Đưa lên";
 "Move Down" = "Đưa xuống";
+"Move Left" = "Đưa sang trái";
+"Move Right" = "Đưa sang phải";
 "Rename…" = "Đổi tên…";
 "Add Another Window" = "Thêm cửa sổ khác";
 "Remove from Group" = "Bỏ khỏi nhóm";
 "Quit %@" = "Thoát %@";
 "Name for %@" = "Đặt tên cho %@";
-"The name appears below the icon in the list. Leave it empty to use the automatic name again." = "Tên hiện dưới icon trong danh sách. Để trống để dùng lại tên tự động.";
+"The name appears in the list. Leave it empty to use the automatic name again." = "Tên hiện trong danh sách. Để trống để dùng lại tên tự động.";
 "Save" = "Lưu";
 "Cancel" = "Huỷ";
 "Running" = "Đang chạy";
@@ -37,6 +40,11 @@
 "Purple" = "Tím";
 "Pink" = "Hồng";
 "Gray" = "Xám";
+"List Position" = "Vị trí danh sách";
+"Left" = "Bên trái";
+"Top" = "Bên trên";
+"List position in new groups" = "Vị trí danh sách ở nhóm mới";
+"Left is a column of icons, top a row of tabs. Change it for one group in its ⋯ menu." = "Bên trái là cột icon, bên trên là hàng tab. Đổi cho từng nhóm trong menu ⋯ của nhóm đó.";
 "Settings…" = "Cài đặt…";
 "General" = "Chung";
 "Shortcuts" = "Phím tắt";

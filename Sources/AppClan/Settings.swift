@@ -6,6 +6,14 @@ import SwiftUI
 /// Names in the user defaults.
 enum Preference {
     static let opensApps = "opensAppsWithGroup"
+    static let side = "newGroupListPosition"
+
+    /// Where a new group has its list.
+    static var newSide: ListSide { UserDefaults.standard.string(forKey: side).flatMap(ListSide.init) ?? .left }
+}
+
+extension ListSide {
+    var title: String { self == .left ? String(localized: "Left") : String(localized: "Top") }
 }
 
 /// App Clan's settings (⌘,). What belongs to one group is in that group's ⋯ menu instead.
@@ -81,6 +89,7 @@ private final class LoginItem: ObservableObject {
 struct GeneralSettings: View {
     @StateObject private var login = LoginItem()
     @AppStorage(Preference.opensApps) private var opensApps = false
+    @AppStorage(Preference.side) private var side = ListSide.left
 
     var body: some View {
         Form {
@@ -99,6 +108,14 @@ struct GeneralSettings: View {
                 Toggle(isOn: $opensApps) {
                     Text("Open all apps together with their group")
                     Text("Also when App Clan starts. They open in the background and stay hidden until you choose them.")
+                }
+            }
+            Section {
+                Picker(selection: $side) {
+                    ForEach(ListSide.allCases) { Text(verbatim: $0.title).tag($0) }
+                } label: {
+                    Text("List position in new groups")
+                    Text("Left is a column of icons, top a row of tabs. Change it for one group in its ⋯ menu.")
                 }
             }
         }

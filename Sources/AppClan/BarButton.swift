@@ -28,16 +28,16 @@ struct BarButtonStyle: ButtonStyle {
     }
 }
 
-/// An empty place in the app list, with the size and outline of an app icon. Lit like `BarButtonStyle`.
+/// An empty place in the app list, with the outline of an app icon. Lit like `BarButtonStyle`.
 struct AddButtonStyle: ButtonStyle {
-    let icon: CGFloat, height: CGFloat
+    let icon: CGFloat, size: CGSize
     func makeBody(configuration: Configuration) -> some View {
-        Face(label: configuration.label, icon: icon, height: height)
+        Face(label: configuration.label, icon: icon, size: size)
     }
 
     private struct Face<Label: View>: View {
         let label: Label
-        let icon: CGFloat, height: CGFloat
+        let icon: CGFloat, size: CGSize
         @State private var state = PointerWatch.State()
 
         var body: some View {
@@ -48,7 +48,7 @@ struct AddButtonStyle: ButtonStyle {
                 .foregroundStyle(.primary.opacity(state.inside || state.menuOpen ? 0.95 : 0.6))
                 .frame(width: icon, height: icon)
                 .background(.primary.opacity(state.menuOpen ? 0.2 : state.inside ? 0.14 : 0.07), in: shape)
-                .frame(width: Layout.barWidth, height: height)
+                .frame(width: size.width, height: size.height)
                 .contentShape(Rectangle())
                 .background { PointerWatch { state = $0 } }
                 .animation(.easeOut(duration: 0.12), value: state)
@@ -124,7 +124,8 @@ struct PointerWatch: NSViewRepresentable {
 
         private var isPointerInside: Bool {
             guard let window, window.isVisible else { return false }
-            return bounds.contains(convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil))
+            // Not what a scrolling list hides. Where nothing clips it, the visible part is larger than the view.
+            return bounds.intersection(visibleRect).contains(convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil))
         }
     }
 }

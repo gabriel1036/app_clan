@@ -41,7 +41,7 @@ final class WindowFollower {
     }
 }
 
-/// Stands for the group while the user drags it by the list: a picture of the list beside a plain
+/// Stands for the group while the user drags it by the list: a picture of the list on a plain
 /// frame with the member's icon, or with what an empty group shows there.
 ///
 /// Moving the group's own windows would not do. macOS shows a window on one display only and hands
@@ -55,8 +55,8 @@ final class DragFrame {
     }
     private var sheets: [(window: NSPanel, picture: CALayer)] = []
 
-    /// `frame` holds the whole group, in AppKit coordinates; `content` is placed within it.
-    init(_ frame: NSRect, list: CGImage?, content: (image: Any?, frame: NSRect), level: NSWindow.Level) {
+    /// `frame` holds the whole group, in AppKit coordinates; `list` and `content` are placed within it.
+    init(_ frame: NSRect, list: (image: CGImage?, frame: NSRect), content: (image: Any?, frame: NSRect), level: NSWindow.Level) {
         var color = CGColor.clear
         NSApp.effectiveAppearance.performAsCurrentDrawingAppearance { color = ShellStyle.color.cgColor }
         for screen in NSScreen.screens {
@@ -84,7 +84,7 @@ final class DragFrame {
         CATransaction.flush() // on screen with the next refresh, before the group itself goes
     }
 
-    private static func picture(_ size: CGSize, color: CGColor, list: CGImage?, content: (image: Any?, frame: NSRect)) -> CALayer {
+    private static func picture(_ size: CGSize, color: CGColor, list: (image: CGImage?, frame: NSRect), content: (image: Any?, frame: NSRect)) -> CALayer {
         let all = CALayer(), bar = CALayer(), image = CALayer()
         all.anchorPoint = .zero
         all.bounds = CGRect(origin: .zero, size: size)
@@ -94,8 +94,8 @@ final class DragFrame {
         all.shadowOpacity = 0.35
         all.shadowRadius = 16
         all.shadowOffset = CGSize(width: 0, height: -8)
-        bar.frame = CGRect(x: 0, y: 0, width: Layout.barWidth, height: size.height)
-        bar.contents = list
+        bar.frame = list.frame
+        bar.contents = list.image
         bar.minificationFilter = .trilinear // sharp enough on a display with fewer pixels
         image.frame = content.frame
         image.contents = content.image

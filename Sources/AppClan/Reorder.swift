@@ -2,16 +2,26 @@ import AppClanCore
 import Combine
 import SwiftUI
 
-/// Moves an icon within the app list. It lifts when held for a moment or as soon as it is dragged. A
-/// drag from anywhere else in the list moves the group, see `ShellPanel`.
+/// Moves an icon or tab within the app list. It lifts when held for a moment or as soon as it is dragged.
+/// A drag from anywhere else in the list moves the group, see `ShellPanel`.
 ///
-/// Points are in the list's view, from its top left corner.
+/// Points are in the list's view, from its top left corner. Everything else is measured along the
+/// list: downwards for a column of icons, to the right for a row of tabs.
 final class Reorder: ObservableObject {
     static let holdTime: TimeInterval = 0.25
-    /// A press this close above the first icon or below the last one still counts as on it.
+    /// A press this close before the first icon or after the last one still counts as on it.
     private static let margin: CGFloat = 4
-    /// From one icon to the next.
-    static let step = MemberButton.height + MemberButton.spacing
+
+    /// Where the shell shows the list right now.
+    @Published var side = ListSide.left
+    /// How wide the tabs are right now.
+    var tab = TabRow.narrowest
+    /// Length of one icon or tab, and from one to the next.
+    private var item: CGFloat { side == .left ? MemberButton.height : tab }
+    private var step: CGFloat { item + (side == .left ? MemberButton.spacing : TabRow.spacing) }
+
+    private func along(_ p: CGPoint) -> CGFloat { side == .left ? p.y : p.x }
+    private func extent(_ r: CGRect) -> (start: CGFloat, end: CGFloat) { side == .left ? (r.minY, r.maxY) : (r.minX, r.maxX) }
 
     /// The icon off its place: held, or on its way back into the list.
     @Published private(set) var id: String?
@@ -41,12 +51,14 @@ final class Reorder: ObservableObject {
 
     /// True when there is an icon to hold at `p`.
     func lift(at p: CGPoint) -> Bool {
-        guard clan.state.members.count > 1, list.insetBy(dx: 0, dy: -Self.margin).contains(p), visible.contains(p) else { return false }
-        let i = min(max(Int((p.y - list.minY) / Self.step), 0), clan.state.members.count - 1)
+        let hit = side == .left ? list.insetBy(dx: 0, dy: -Self.margin) : list.insetBy(dx: -Self.margin, dy: 0)
+        guard clan.state.members.count > 1, hit.contains(p), visible.contains(p) else { return false }
+        let at = along(p) - extent(list).start
+        let i = min(max(Int(at / step), 0), clan.state.members.count - 1)
         drops += 1
         still = true
-        (from, target, pointer, distance) = (i, i, p.y, 0)
-        grip = p.y - list.minY - CGFloat(i) * Self.step
+        (from, target, pointer, distance) = (i, i, along(p), 0)
+        grip = at - CGFloat(i) * step
         id = clan.state.members[i].id
         withAnimation(Self.animation) { held = true }
         scrolling?.invalidate()
@@ -63,28 +75,28 @@ final class Reorder: ObservableObject {
     func drag(to p: CGPoint) {
         guard held else { return }
         still = false
-        pointer = p.y
+        pointer = along(p)
         follow()
     }
 
-    /// Held at the upper or lower edge: brings the next icon beyond it into sight.
+    /// Held at either end: brings the next icon beyond it into sight.
     private func scroll() {
         guard !still else { return }
-        let top = visible.minY - list.minY, bottom = visible.maxY - list.minY, edge = MemberButton.height / 2
-        if pointer > visible.maxY - edge {
-            let next = Int(((bottom - MemberButton.height + 1) / Self.step).rounded(.up))
+        let start = extent(list).start, seen = extent(visible), edge = item / 2
+        if pointer > seen.end - edge {
+            let next = Int(((seen.end - start - item + 1) / step).rounded(.up))
             if next < clan.state.members.count { reveal.send(next) }
-        } else if pointer < visible.minY + edge {
-            let next = Int(((top - 1) / Self.step).rounded(.up)) - 1
+        } else if pointer < seen.start + edge {
+            let next = Int(((seen.start - start - 1) / step).rounded(.up)) - 1
             if next >= 0 { reveal.send(next) }
         }
     }
 
     /// Keeps the icon under the mouse, also when the list scrolls beneath it.
     private func follow() {
-        let last = CGFloat(clan.state.members.count - 1) * Self.step, start = CGFloat(from) * Self.step
-        distance = min(max(pointer - grip - list.minY, 0), last) - start
-        let place = Int(((start + distance) / Self.step).rounded())
+        let last = CGFloat(clan.state.members.count - 1) * step, start = CGFloat(from) * step
+        distance = min(max(pointer - grip - extent(list).start, 0), last) - start
+        let place = Int(((start + distance) / step).rounded())
         if place != target { withAnimation(Self.animation) { target = place } }
     }
 
@@ -100,7 +112,7 @@ final class Reorder: ObservableObject {
         unanimated.disablesAnimations = true
         withTransaction(unanimated) {
             if moved != 0 { clan.move(id, by: moved) }
-            distance -= CGFloat(moved) * Self.step
+            distance -= CGFloat(moved) * step
             from += moved
             target = from
         }
@@ -118,8 +130,8 @@ final class Reorder: ObservableObject {
     func shift(_ index: Int, id: String) -> CGFloat {
         if id == self.id { return distance }
         guard self.id != nil, target != from else { return 0 }
-        if index > from, index <= target { return -Self.step }
-        if index < from, index >= target { return Self.step }
+        if index > from, index <= target { return -step }
+        if index < from, index >= target { return step }
         return 0
     }
 

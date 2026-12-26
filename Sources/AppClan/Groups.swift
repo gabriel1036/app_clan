@@ -29,7 +29,7 @@ final class Groups: ObservableObject {
         self.directory = directory
         hidden = HiddenApps(directory: directory)
         ClanStore.all(in: directory).forEach { append(Clan(store: $0, hidden: hidden)) }
-        if all.isEmpty { append(Clan(store: ClanStore.next(in: directory, besides: []), hidden: hidden)) }
+        if all.isEmpty { append(Clan(store: ClanStore.next(in: directory, besides: []), hidden: hidden, side: Preference.newSide)) }
         var seen: Set<String> = []
         for g in all {
             let apps = Set(g.clan.state.members.map(\.bundleID))
@@ -86,9 +86,9 @@ final class Groups: ObservableObject {
 
     func new() {
         let open = all.filter(\.isOpen).map(\.clan.currentFrame)
-        let from = current?.clan.currentFrame
-        let frame = from.map { Layout.cascade(from: $0, in: Clan.screen(containing: $0), avoiding: open) }
-        let g = append(Clan(store: ClanStore.next(in: directory, besides: all.map(\.clan.store)), hidden: hidden, frame: frame))
+        let from = current?.clan.currentFrame, side = Preference.newSide
+        let frame = from.map { Layout.cascade(from: $0, in: Clan.screen(containing: $0), avoiding: open, side) }
+        let g = append(Clan(store: ClanStore.next(in: directory, besides: all.map(\.clan.store)), hidden: hidden, frame: frame, side: side))
         show(g)
     }
 

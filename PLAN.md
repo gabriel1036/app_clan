@@ -27,8 +27,9 @@ Quy tắc chung:
 Đã xong trên nhánh `claude/sweet-lederberg-6a357c`: kéo sắp xếp icon, tiếng Anh, nút **+** mới, plan này và
 GitHub Actions (`.github/workflows/ci.yml`: test, build, ảnh `--snapshot`). `main` chưa đổi.
 
-Giai đoạn 1 và 2 được viết khi không có Mac, nên chỉ dựa vào GitHub Actions. Mỗi giai đoạn một nhánh, không tự gộp.
-Người dùng thử trên Mac thật rồi mới gộp và làm tiếp giai đoạn 3, 4.
+Giai đoạn 1 và 2 đã viết xong ngay trên Mac ngày 2026-12-26, mỗi giai đoạn một nhánh, chưa gộp:
+`claude/phase-1-settings` (0.2.0) và `claude/phase-2-tabs` (0.3.0, tách từ nhánh trước).
+Người dùng thử rồi mới gộp và làm tiếp giai đoạn 3, 4. Kéo bằng chuột thật và hai màn hình chưa được thử.
 
 ---
 
@@ -61,7 +62,7 @@ Người dùng thử trên Mac thật rồi mới gộp và làm tiếp giai đo
 ## Giai đoạn 2 – App list ngang kiểu tab (0.3.0)
 
 ### 2.1 Hình học theo cạnh (M) – làm trước, chưa đổi giao diện
-- `Layout.swift`: thêm `enum Edge { left, top }` với độ dày 52 (trái) và 36 (trên).
+- `Layout.swift`: thêm `enum ListSide { left, top }` (tên `Edge` trùng với SwiftUI) với độ dày 52 (trái) và 36 (trên).
 - Nhận thêm `edge`: `bar(beside:)`, `fit`, `reachable`, `fills`, `needsRoom`, `besideList`, `cascade`, `initialWindow`. Mặc định `.left` để test cũ giữ nguyên.
 - Thêm hàm ngược "từ thanh ra cửa sổ", thay chỗ `Shell.drag` đang tự tính `list.maxX`.
 
@@ -81,7 +82,7 @@ Người dùng thử trên Mac thật rồi mới gộp và làm tiếp giai đo
 - `WindowObserver` nghe thêm `kAXTitleChangedNotification`, để tab đang mở đổi tên ngay.
 
 ### 2.4 Đổi kiểu (S)
-- `ClanState.edge` (optional, mặc định trái). Menu **⋯** → **List Position** → Left / Top. Settings chọn kiểu cho nhóm mới.
+- `ClanState.side` (lưu ở `position`, optional, mặc định trái). Menu **⋯** → **List Position** → Left / Top. Settings chọn kiểu cho nhóm mới.
 - Khi đổi, khung ngoài của nhóm giữ nguyên; cửa sổ app co giãn để nhường chỗ.
 
 **Test:** chạy các test `Layout` liên quan cho cả hai cạnh; thêm test phóng to, kéo sát menu bar, đổi cạnh qua lại không lệch khung.
@@ -148,5 +149,5 @@ Làm độc lập với các giai đoạn trên. Nên làm sớm: đổi chữ k
 |---|---|
 | Xem trước cửa sổ | Cần quyền Screen Recording, trái với cam kết "không chụp màn hình". App trong nhóm lại đang bị ẩn nên có thể chỉ có ảnh cũ. |
 | Tự ẩn thanh | Phần khung dựa trên việc thanh luôn chiếm chỗ. Xem lại sau giai đoạn 2. |
-| Thanh ở phải hoặc dưới | Dễ thêm khi đã có `Edge`; làm nếu có người cần. |
+| Thanh ở phải hoặc dưới | Dễ thêm khi đã có `ListSide`; làm nếu có người cần. |
 | Lệnh Terminal | Ít người dùng. Nên làm sau khi tên nhóm đã ổn định. |

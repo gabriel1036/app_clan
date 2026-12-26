@@ -1,7 +1,7 @@
 # App Clan
 
-Gom các app đang dùng trên Mac thành một nhóm. Danh sách app nằm liền mép trái
-cửa sổ app đang mở, trông như một cửa sổ; bấm icon nào thì app đó hiện ra, các app còn lại trong nhóm được ẩn đi.
+Gom các app đang dùng trên Mac thành một nhóm. Danh sách app nằm liền mép trái cửa sổ app đang mở,
+hoặc phía trên như tab của trình duyệt, trông như một cửa sổ; bấm icon nào thì app đó hiện ra, các app còn lại trong nhóm được ẩn đi.
 
 Đây là bản thử nghiệm. App Clan không liên kết với bất kỳ app nào được thêm vào nhóm.
 
@@ -38,16 +38,25 @@ System Settings → General → Language & Region → Applications. Tên menu tr
 
 ## Dùng
 
-- **Thêm app:** kéo app từ Finder vào thanh, hoặc bấm ô **+** ngay dưới app cuối. App mới hiện đúng chỗ ô đó, ô **+** lùi xuống một chỗ.
+- **Thêm app:** kéo app từ Finder vào thanh, hoặc bấm ô **+** ngay sau app cuối. App mới hiện đúng chỗ ô đó, ô **+** lùi thêm một chỗ.
 - **Chuyển app:** bấm icon, hoặc ⌃⌥1…⌃⌥9. ⌃⌥Tab sang app kế tiếp, ⌃⌥⇧Tab về app trước, bỏ qua app chưa chạy hoặc chưa được cấp quyền.
 - **Mở cả bộ:** bấm **⋯** → **Mở tất cả app**. Các app chưa chạy được mở ngầm và ẩn cho tới khi bạn chọn.
 - **Di chuyển cả nhóm:** kéo chỗ trống trong danh sách, hoặc kéo chính cửa sổ app. Khi chưa hiện app nào, kéo
-  phần trống bên phải cũng được. Nhóm nằm yên ở chỗ bạn thả, kể cả khi khuất một phần ngoài màn hình. Thả giữa hai màn
+  phần trống còn lại cũng được. Nhóm nằm yên ở chỗ bạn thả, kể cả khi khuất một phần ngoài màn hình. Thả giữa hai màn
   hình, nơi macOS chỉ hiện cửa sổ trên một màn, nhóm có thể trượt thêm một đoạn về phía màn đó.
-- **Phóng to:** double click vào header của app đang hiện. App phóng tới sát danh sách; danh sách luôn ở bên trái.
-- **Đặt tên:** bấm chuột phải vào icon → **Đổi tên…** Tên hiện dưới icon; để trống thì dùng lại tên tự động.
-- **Sắp xếp:** nhấn giữ icon rồi kéo lên hoặc xuống.
-- **Bỏ khỏi nhóm, thoát app:** bấm chuột phải vào icon.
+- **Phóng to:** double click vào header của app đang hiện. App phóng tới sát danh sách; danh sách vẫn hiện.
+- **Đặt tên:** bấm chuột phải vào icon → **Đổi tên…** Tên hiện dưới icon hoặc trên tab; để trống thì dùng lại tên tự động.
+- **Sắp xếp:** nhấn giữ icon hoặc tab rồi kéo dọc theo danh sách.
+- **Bỏ khỏi nhóm, thoát app:** bấm chuột phải vào icon hoặc tab.
+
+### Danh sách ngang kiểu tab
+
+Bấm **⋯** → **Vị trí danh sách** → **Bên trên**. Mỗi nhóm chọn riêng; vị trí cho nhóm mới nằm trong **Cài đặt**. Khi đổi, khung ngoài của
+nhóm giữ nguyên, cửa sổ app co lại để nhường chỗ.
+
+- Tab hiện icon, tiêu đề cửa sổ (hoặc tên bạn đặt) và số chưa đọc. Nhiều tab thì các tab hẹp dần, rồi chỉ còn icon, rồi cuộn ngang.
+- **×** hiện khi rê chuột lên tab: bỏ app khỏi nhóm. App và cửa sổ vẫn mở.
+- **+** nằm ngay sau tab cuối, **⋯** ở mép phải. Kéo chỗ trống giữa hai nút đó để di chuyển nhóm.
 
 ### Nhiều cửa sổ của một app
 
@@ -87,7 +96,7 @@ Mỗi nhóm có cửa sổ riêng, mở được nhiều nhóm một lúc.
 
 Bấm **⋯** → **Cài đặt…**, hoặc ⌘, khi App Clan là app đang dùng.
 
-- **Chung:** mở App Clan khi đăng nhập; mở tất cả app cùng với nhóm (mặc định tắt). Nên đặt App Clan trong Applications
+- **Chung:** mở App Clan khi đăng nhập; mở tất cả app cùng với nhóm (mặc định tắt); vị trí danh sách của nhóm mới. Nên đặt App Clan trong Applications
   trước khi bật mở khi đăng nhập.
 - **Phím tắt:** bấm vào phím rồi gõ phím mới, Esc để thôi. App Clan báo ngay nếu phím đã dùng cho việc khác hoặc macOS không nhận.
 
@@ -99,7 +108,7 @@ hiện lại ở lần mở kế tiếp; app do bạn tự ẩn thì giữ nguy�
 ## Quyền riêng tư
 
 Từ macOS 27.3, App Clan chỉ xin quyền với từng app trong nhóm. Nó dùng Accessibility API cho hai việc: đọc và đặt vị trí, kích thước, trạng thái
-cửa sổ của app trong nhóm; đọc tiêu đề cửa sổ và số badge trên Dock. Khi một app có nhiều icon, tiêu đề các cửa sổ đó được lưu
+cửa sổ của app trong nhóm; đọc tiêu đề cửa sổ và số badge trên Dock. Tiêu đề hiện trên tab chỉ được giữ trong bộ nhớ. Khi một app có nhiều icon, tiêu đề các cửa sổ đó được lưu
 trong file cấu hình để nhận lại đúng cửa sổ lần sau. App không đọc nội dung cửa sổ, không chụp màn hình và không
 kết nối mạng. Mọi lời gọi Accessibility nằm trong `Sources/AppClan/AX.swift` và `Clan.swift`.
 
@@ -117,6 +126,7 @@ Khi có app đang bị ẩn, `hidden.json` ghi lại các app đó để hiện 
 - App không giãn được theo khung (như Calculator) giữ cỡ riêng và danh sách co theo; cỡ của nhóm chỉ đổi khi bạn tự
   kéo cạnh cửa sổ hoặc phóng to nó.
 - App có kích thước tối thiểu lớn có thể không vừa đúng khung của nhóm.
+- Khi danh sách ở trên, thanh tab rộng bằng cửa sổ app, nên với cửa sổ rất hẹp tab chỉ còn icon.
 
 ## Phát triển
 
@@ -126,5 +136,5 @@ cả bản dịch vào đó.
     swift test
     ./scripts/package.sh   # đóng gói bản tải về vào build/release/
     swift scripts/make-icon.swift   # vẽ lại icon app vào Resources/AppIcon.icns
-    "build/App Clan.app/Contents/MacOS/AppClan" --snapshot /tmp/bar   # vẽ mô phỏng giao diện sáng và tối ra PNG
+    "build/App Clan.app/Contents/MacOS/AppClan" --snapshot /tmp/bar   # vẽ mô phỏng danh sách, tab và Settings ra PNG
     log show --last 5m --predicate 'subsystem == "dev.appclan.mac"'   # thời gian chuyển app

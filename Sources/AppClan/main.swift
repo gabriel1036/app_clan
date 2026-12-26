@@ -173,13 +173,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         shell.stack(around: nil)
         clan.previewMembers(["/System/Applications/Mail.app", "/System/Applications/Messages.app", "/System/Applications/Notes.app"])
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            for name in [NSAppearance.Name.aqua, .darkAqua] {
-                NSApp.appearance = NSAppearance(named: name)
-                RunLoop.main.run(until: Date() + 0.3)
-                var image = NSImage()
-                NSApp.appearance!.performAsCurrentDrawingAppearance { image = shell.composedPreview(dark: name == .darkAqua) }
-                let png = image.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) }?.representation(using: .png, properties: [:])
-                try? png?.write(to: URL(fileURLWithPath: path + (name == .aqua ? "-light.png" : "-dark.png")))
+            // In a narrow window only the icons of the tabs are left.
+            for (side, width, title) in [(ListSide.left, 530.0, ""), (.top, 530, "-tabs"), (.top, 260, "-tabs-narrow")] {
+                clan.setSide(side)
+                shell.place(around: clan.targetFrame, occupied: false)
+                for name in [NSAppearance.Name.aqua, .darkAqua] {
+                    NSApp.appearance = NSAppearance(named: name)
+                    var image = NSImage()
+                    NSApp.appearance!.performAsCurrentDrawingAppearance {
+                        _ = shell.composedPreview(dark: false, windowWidth: width) // gives the views their size
+                        RunLoop.main.run(until: Date() + 0.3)
+                        image = shell.composedPreview(dark: name == .darkAqua, windowWidth: width)
+                    }
+                    let png = image.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) }?.representation(using: .png, properties: [:])
+                    try? png?.write(to: URL(fileURLWithPath: path + title + (name == .aqua ? "-light.png" : "-dark.png")))
+                }
             }
             SettingsWindow.writePictures(to: path)
             exit(0)

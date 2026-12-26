@@ -94,7 +94,12 @@ enum AX {
             setSize(w, r.size)
             // Once more if the old size or place got in the way of the new one.
             guard let f = frame(w), f != r else { return }
-            if f.size != r.size { setSize(w, r.size) }
+            if f.size != r.size {
+                // A window that reaches below the Dock's edge keeps its height when the new one would
+                // end right at that edge, but takes a smaller one.
+                if f.height > r.height { setSize(w, CGSize(width: r.width, height: r.height - 8)) }
+                setSize(w, r.size)
+            }
             if f.origin != r.origin { setOrigin(w, r.origin) }
         }
     }
@@ -143,15 +148,17 @@ enum AX {
     }
 }
 
-/// Reports moves and resizes of one app's windows, on the main thread.
+/// Reports moves and resizes of one app's windows, and on request changes of their titles, on the main thread.
 final class WindowObserver {
     private var observer: AXObserver?
     private let handler: () -> Void
+    private let titleChanged: (() -> Void)?
 
-    init?(pid: pid_t, handler: @escaping () -> Void) {
-        self.handler = handler
-        let callback: AXObserverCallback = { _, _, _, ref in
-            Unmanaged<WindowObserver>.fromOpaque(ref!).takeUnretainedValue().handler()
+    init?(pid: pid_t, titleChanged: (() -> Void)? = nil, handler: @escaping () -> Void) {
+        (self.handler, self.titleChanged) = (handler, titleChanged)
+        let callback: AXObserverCallback = { _, _, name, ref in
+            let me = Unmanaged<WindowObserver>.fromOpaque(ref!).takeUnretainedValue()
+            if name as String == kAXTitleChangedNotification { me.titleChanged?() } else { me.handler() }
         }
         guard AXObserverCreate(pid, callback, &observer) == .success, let observer else { return nil }
         let me = Unmanaged.passUnretained(self).toOpaque()
@@ -159,6 +166,7 @@ final class WindowObserver {
                   kAXWindowCreatedNotification, kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification] {
             AXObserverAddNotification(observer, AX.app(pid), n as CFString, me)
         }
+        if titleChanged != nil { AXObserverAddNotification(observer, AX.app(pid), kAXTitleChangedNotification as CFString, me) }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
     }
 
