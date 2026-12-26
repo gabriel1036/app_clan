@@ -39,7 +39,8 @@ System Settings → General → Language & Region → Applications. Tên menu tr
 ## Dùng
 
 - **Thêm app:** kéo app từ Finder vào thanh, hoặc bấm ô **+** ngay dưới app cuối. App mới hiện đúng chỗ ô đó, ô **+** lùi xuống một chỗ.
-- **Chuyển app:** bấm icon, hoặc ⌃⌥1…⌃⌥9.
+- **Chuyển app:** bấm icon, hoặc ⌃⌥1…⌃⌥9. ⌃⌥Tab sang app kế tiếp, ⌃⌥⇧Tab về app trước, bỏ qua app chưa chạy hoặc chưa được cấp quyền.
+- **Mở cả bộ:** bấm **⋯** → **Mở tất cả app**. Các app chưa chạy được mở ngầm và ẩn cho tới khi bạn chọn.
 - **Di chuyển cả nhóm:** kéo chỗ trống trong danh sách, hoặc kéo chính cửa sổ app. Khi chưa hiện app nào, kéo
   phần trống bên phải cũng được. Nhóm nằm yên ở chỗ bạn thả, kể cả khi khuất một phần ngoài màn hình. Thả giữa hai màn
   hình, nơi macOS chỉ hiện cửa sổ trên một màn, nhóm có thể trượt thêm một đoạn về phía màn đó.
@@ -77,9 +78,20 @@ Mỗi nhóm có cửa sổ riêng, mở được nhiều nhóm một lúc.
 - **Mở nhóm mới:** bấm **⋯** → **Cửa sổ nhóm mới**, hoặc bấm chuột phải vào icon App Clan trên Dock.
 - **Đóng cửa sổ:** bấm **⋯** → **Đóng cửa sổ nhóm này**. App trong nhóm được hiện lại, danh sách vẫn được giữ; mở lại từ
   menu **⋯** hoặc Dock. Nhóm trống thì bị xoá luôn khi đóng.
+- **Tên và màu:** bấm **⋯** → **Đổi tên nhóm…** hoặc **Màu**. Tên hiện trong menu và Mission Control; màu dùng cho vạch chỉ app đang mở.
 - **Xoá hẳn nhóm:** bấm **⋯** → **Xoá nhóm này…**
-- ⌃⌥1…⌃⌥9 áp dụng cho nhóm dùng gần nhất, ưu tiên nhóm trên Desktop đang xem.
+- Phím tắt áp dụng cho nhóm dùng gần nhất, ưu tiên nhóm trên Desktop đang xem.
 - Mỗi app, cùng mọi cửa sổ của nó, chỉ thuộc một nhóm. Thêm app đang ở nhóm khác thì app chuyển sang nhóm này.
+
+### Cài đặt
+
+Bấm **⋯** → **Cài đặt…**, hoặc ⌘, khi App Clan là app đang dùng.
+
+- **Chung:** mở App Clan khi đăng nhập; mở tất cả app cùng với nhóm (mặc định tắt). Nên đặt App Clan trong Applications
+  trước khi bật mở khi đăng nhập.
+- **Phím tắt:** bấm vào phím rồi gõ phím mới, Esc để thôi. App Clan báo ngay nếu phím đã dùng cho việc khác hoặc macOS không nhận.
+
+### Khi thoát
 
 Khi thoát App Clan, mọi app trong nhóm được hiện lại. Nếu App Clan bị crash hoặc bị tắt đột ngột, các app nó đã ẩn được
 hiện lại ở lần mở kế tiếp; app do bạn tự ẩn thì giữ nguyên.

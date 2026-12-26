@@ -17,7 +17,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         groups.windowClosed = { [weak self] in self?.explainClosed($0, $1) }
         groups.windowsOutside = { [weak self] in self?.explainOutside($0, $1, $2) }
         buildMenu()
-        HotKeys.register { [weak self] in self?.groups.current?.clan.select(index: $0) }
+        HotKeys.shared.start { [weak self] action in
+            guard let clan = self?.groups.current?.clan else { return }
+            switch action {
+            case .next: clan.select(next: true)
+            case .previous: clan.select(next: false)
+            case .app(let i): clan.select(index: i)
+            }
+        }
         groups.start()
     }
 
@@ -57,12 +64,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let item = menu.addItem(withTitle: g.clan.state.title, action: #selector(showGroup(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = g
+            item.image = g.clan.state.tint?.dot
             item.state = g.isOpen ? .on : .off
         }
     }
 
     @objc private func newGroup() { groups.new() }
-    @objc private func closeGroup() { if let g = groups.current { groups.close(g) } }
+    /// ⌘W, which in the settings window is for that window.
+    @objc private func closeGroup() {
+        if let w = NSApp.keyWindow, w.styleMask.contains(.closable) { return w.performClose(nil) }
+        if let g = groups.current { groups.close(g) }
+    }
+    @objc private func showSettings() { SettingsWindow.show() }
     @objc private func showGroup(_ item: NSMenuItem) { if let g = item.representedObject as? Group { groups.show(g) } }
 
     private var explaining = false
@@ -132,6 +145,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let holder = NSMenuItem(), sub = NSMenu(title: "App Clan")
         sub.addItem(withTitle: String(localized: "About App Clan"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         sub.addItem(.separator())
+        sub.addItem(withTitle: String(localized: "Settings…"), action: #selector(showSettings), keyEquivalent: ",").target = self
+        sub.addItem(.separator())
         sub.addItem(withTitle: String(localized: "Quit App Clan"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         holder.submenu = sub
         menu.addItem(holder)
@@ -166,6 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let png = image.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) }?.representation(using: .png, properties: [:])
                 try? png?.write(to: URL(fileURLWithPath: path + (name == .aqua ? "-light.png" : "-dark.png")))
             }
+            SettingsWindow.writePictures(to: path)
             exit(0)
         }
     }

@@ -152,6 +152,7 @@ final class Groups: ObservableObject {
         shell.stack(around: nil)
         clan.setClosed(false)
         clan.start()
+        if UserDefaults.standard.bool(forKey: Preference.opensApps) { clan.openAll() }
     }
 
     private func shut(_ g: Group) {

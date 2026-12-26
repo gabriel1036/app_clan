@@ -21,7 +21,7 @@ final class MissionStrip {
     /// `member`: the member window's number and its real frame.
     init(clan: Clan, bar: NSWindow, member: @escaping () -> (CGWindowID, CGRect)?) {
         (self.clan, self.bar, self.member) = (clan, bar, member)
-        host = NSHostingView(rootView: StripView(members: [], activeID: nil, icon: 0, pick: { _ in }))
+        host = NSHostingView(rootView: StripView(members: [], activeID: nil, accent: .accentColor, icon: 0, pick: { _ in }))
         host.sizingOptions = []
         panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.level = .screenSaver // above Mission Control
@@ -56,7 +56,7 @@ final class MissionStrip {
         let screen = Clan.screen(containing: thumb.frame)
         let count = clan.state.members.count
         let place = Layout.strip(beside: thumb.frame, count: count, in: screen)
-        let view = StripView(members: clan.state.members, activeID: clan.activeID, icon: place.icon) { [weak self] in self?.pick($0) }
+        let view = StripView(members: clan.state.members, activeID: clan.activeID, accent: clan.state.accent, icon: place.icon) { [weak self] in self?.pick($0) }
         if view != host.rootView { host.rootView = view }
         let f = Layout.flip(place.frame, primaryHeight: Clan.primaryHeight)
         if panel.frame != f { panel.setFrame(f, display: true) }
@@ -91,16 +91,17 @@ final class MissionStrip {
 private struct StripView: View, Equatable {
     let members: [Member]
     let activeID: String?
+    let accent: Color
     let icon: CGFloat
     let pick: (String) -> Void
-    static func == (a: Self, b: Self) -> Bool { a.members == b.members && a.activeID == b.activeID && a.icon == b.icon }
+    static func == (a: Self, b: Self) -> Bool { a.members == b.members && a.activeID == b.activeID && a.accent == b.accent && a.icon == b.icon }
 
     var body: some View {
         VStack(spacing: Layout.stripGap) {
             ForEach(members) { m in
                 Button { pick(m.id) } label: {
                     Image(nsImage: NSWorkspace.shared.icon(forFile: m.path)).resizable().frame(width: icon, height: icon)
-                        .background { if m.id == activeID { RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.6)).padding(-2) } }
+                        .background { if m.id == activeID { RoundedRectangle(cornerRadius: 6).fill(accent.opacity(0.6)).padding(-2) } }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(m.customName ?? m.name)

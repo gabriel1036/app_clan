@@ -18,10 +18,25 @@ public struct Member: Codable, Equatable, Identifiable {
     }
 }
 
+/// The colours a group can be given.
+public enum GroupColor: String, CaseIterable, Identifiable {
+    case red, orange, yellow, green, blue, purple, pink, gray
+    public var id: Self { self }
+}
+
 /// What App Clan remembers: which apps are in the group, their order, and where the group sits.
+/// Whatever was added since the first version is optional, so that older files still open.
 public struct ClanState: Codable, Equatable {
     public private(set) var members: [Member] = []
     public var frame: CGRect?
+    /// Given by the user.
+    public private(set) var name: String?
+    /// As text: a colour from a later version must not make the file unreadable.
+    private var color: String?
+    public var tint: GroupColor? {
+        get { color.flatMap(GroupColor.init) }
+        set { color = newValue?.rawValue }
+    }
     /// Absent in files written before there could be several groups.
     private var closed: Bool?
     /// The group is kept, but its window is not open.
@@ -31,8 +46,9 @@ public struct ClanState: Codable, Equatable {
     }
     public init() {}
 
-    /// Groups have no name of their own; their members tell them apart.
+    /// Without a name of its own, the members tell a group apart.
     public var title: String {
+        if let name { return name }
         guard !members.isEmpty else { return String(localized: "Empty group") }
         var all: [String] = []
         for m in members {
@@ -56,8 +72,23 @@ public struct ClanState: Codable, Equatable {
     /// An empty name brings back the automatic one.
     public mutating func rename(_ id: String, to name: String) {
         guard let i = members.firstIndex(where: { $0.id == id }) else { return }
+        members[i].customName = Self.trimmed(name)
+    }
+
+    /// Names the group itself; an empty name brings back the automatic one.
+    public mutating func rename(to name: String) { self.name = Self.trimmed(name) }
+
+    private static func trimmed(_ name: String) -> String? {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        members[i].customName = name.isEmpty ? nil : name
+        return name.isEmpty ? nil : name
+    }
+
+    /// The next icon after `id` that is `usable`, or the one before it, going round at the ends.
+    /// Without a current icon it starts at the first or the last one.
+    public func neighbour(of id: String?, forward: Bool, usable: (Member) -> Bool) -> Member? {
+        let order = forward ? members : members.reversed()
+        let start = order.firstIndex { $0.id == id }.map { $0 + 1 } ?? 0
+        return (order[start...] + order[..<start]).first(where: usable)
     }
 
     public mutating func setTitle(_ title: String?, of id: String) {

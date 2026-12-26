@@ -211,10 +211,78 @@ final class CoreTests: XCTestCase {
         XCTAssertNil(s.members[0].customName)
     }
 
+    func testGroupNameAndColor() throws {
+        var s = ClanState()
+        s.rename(to: " Work\n")
+        XCTAssertEqual(s.title, "Work") // also while it is empty
+        s.add(Member(bundleID: "a", name: "A", path: "/"))
+        s.tint = .green
+        XCTAssertEqual(s.title, "Work")
+        let read = try JSONDecoder().decode(ClanState.self, from: JSONEncoder().encode(s))
+        XCTAssertEqual(read, s)
+        XCTAssertEqual(read.tint, .green)
+        s.rename(to: "  ")
+        s.tint = nil
+        XCTAssertNil(s.name)
+        XCTAssertEqual(s.title, "A")
+    }
+
+    func testUnknownColorDoesNotSpoilTheFile() throws {
+        let s = try JSONDecoder().decode(ClanState.self, from: Data(#"{"color":"teal","members":[],"name":"x"}"#.utf8))
+        XCTAssertNil(s.tint)
+        XCTAssertEqual(s.title, "x")
+    }
+
+    func testNextAndPreviousGoRoundAndSkip() {
+        var s = ClanState()
+        XCTAssertNil(s.neighbour(of: nil, forward: true) { _ in true })
+        for id in ["a", "b", "c", "d"] { s.add(Member(bundleID: id, name: id, path: "/")) }
+        func go(_ id: String?, _ forward: Bool, skip: Set<String> = []) -> String? {
+            s.neighbour(of: id, forward: forward) { !skip.contains($0.id) }?.id
+        }
+        XCTAssertEqual(go("a", true), "b")
+        XCTAssertEqual(go("d", true), "a")
+        XCTAssertEqual(go("a", false), "d")
+        XCTAssertEqual(go("c", false), "b")
+        XCTAssertEqual(go("a", true, skip: ["b", "c"]), "d")
+        XCTAssertEqual(go("c", true, skip: ["d", "a"]), "b")
+        XCTAssertEqual(go("d", false, skip: ["c"]), "b")
+        XCTAssertEqual(go(nil, true, skip: ["a"]), "b")
+        XCTAssertEqual(go(nil, false), "d")
+        XCTAssertEqual(go("gone", true), "a")
+        XCTAssertEqual(go("b", true, skip: ["a", "c", "d"]), "b") // the only one
+        XCTAssertNil(go("a", true, skip: ["a", "b", "c", "d"]))
+    }
+
+    func testShortcuts() {
+        var s = Shortcuts()
+        let tab = Shortcut(key: 48, modifiers: 0x1800) // ⌃⌥Tab
+        XCTAssertEqual(s[.next], tab)
+        XCTAssertEqual(s[.previous], Shortcut(key: 48, modifiers: 0x1A00))
+        XCTAssertEqual(s[.app(0)], Shortcut(key: 18, modifiers: 0x1800))
+        XCTAssertEqual(Set(Shortcuts.Action.allCases.compactMap { s[$0] }).count, 11) // each its own
+        let f5 = Shortcut(key: 96, modifiers: 0)
+        s[.next] = f5
+        s[.app(8)] = nil
+        XCTAssertEqual(s.changes, ["next": [96, 0], "app9": []])
+        let read = Shortcuts(changes: s.changes)
+        XCTAssertEqual(read[.next], f5)
+        XCTAssertNil(read[.app(8)])
+        XCTAssertEqual(read.action(for: f5), .next)
+        XCTAssertNil(read.action(for: tab))
+        s[.next] = tab // the standard one again: nothing to store
+        XCTAssertEqual(s.changes, ["app9": []])
+        XCTAssertTrue(f5.isAllowed)
+        XCTAssertFalse(Shortcut(key: 0, modifiers: 0x200).isAllowed) // ⇧A
+        XCTAssertTrue(Shortcut(key: 0, modifiers: 0x300).isAllowed) // ⇧⌘A
+    }
+
     func testFileFromBeforeSeveralGroupsIsOpen() throws {
         let old = Data(#"{"frame":[[1,2],[3,4]],"members":[{"bundleID":"a","name":"A","path":"/A.app"}]}"#.utf8)
         var s = try JSONDecoder().decode(ClanState.self, from: old)
         XCTAssertFalse(s.isClosed)
+        XCTAssertNil(s.name)
+        XCTAssertNil(s.tint)
         XCTAssertEqual(s.members.map(\.id), ["a"])
         s.isClosed = true
         XCTAssertTrue(try JSONDecoder().decode(ClanState.self, from: JSONEncoder().encode(s)).isClosed)

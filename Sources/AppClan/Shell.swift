@@ -1,5 +1,6 @@
 import AppClanCore
 import AppKit
+import Combine
 import os
 import SwiftUI
 
@@ -327,6 +328,7 @@ final class Shell {
     /// The desktop the empty group was last seen on.
     private var desktop: Int?
     private var spaceToken: NSObjectProtocol?
+    private var title: AnyCancellable?
     private var stayID = 0
     /// Holds while the user drags the group by the list and until the member window is back in its place.
     private var dragging = false
@@ -366,7 +368,8 @@ final class Shell {
         coverPanel.alphaValue = 0
         // Children move and change order together with the list.
         cornerPanels.forEach { bar.addChildWindow($0, ordered: .above) }
-        backdrop.title = "App Clan"
+        // What Mission Control calls the group while its place is empty.
+        title = clan.$state.map(\.title).removeDuplicates().sink { [backdrop] in backdrop.title = $0 }
         for p in [bar, backdrop] {
             p.willPress = { [weak self] in self?.listPicture = self?.barView.picture() }
             p.startDrag = { [weak self, weak clan] in

@@ -70,6 +70,9 @@ final class Clan: ObservableObject {
     /// Apps just added, and until when to look for windows of theirs without an icon: an app that
     /// is starting may open its windows one after the other.
     private var newApps: [String: Date] = [:]
+    /// Apps opened out of sight just now, and until when they are kept there, see `openAll`.
+    private var opening: [String: Date] = [:]
+    private var openedAll = Date.distantPast
     /// Last member shown of each app, and the active app's main window when last read.
     private var lastShown: [String: String] = [:]
     private var lastMain: AXUIElement?
@@ -159,6 +162,7 @@ final class Clan: ObservableObject {
         timer?.invalidate()
         timer = nil
         fitHidden?.cancel()
+        opening = [:]
         deactivate()
         showAll()
     }
@@ -246,6 +250,10 @@ final class Clan: ObservableObject {
 
     func rename(_ id: String, to name: String) { state.rename(id, to: name); save() }
 
+    func renameGroup(to name: String) { state.rename(to: name); save() }
+
+    func setTint(_ tint: GroupColor?) { state.tint = tint; save() }
+
     /// The name under an icon: the user's own, or what tells the icons of one app apart. nil when
     /// the icon alone is clear enough.
     func caption(_ m: Member) -> String? {
@@ -265,6 +273,14 @@ final class Clan: ObservableObject {
         if state.members.indices.contains(index) { select(state.members[index].id) }
     }
 
+    /// The next or previous icon that can be shown right away: starting an app, or asking for the
+    /// permission, would interrupt going through the group.
+    func select(next forward: Bool) {
+        if let m = state.neighbour(of: activeID, forward: forward, usable: { runningIDs.contains($0.id) && !lockedIDs.contains($0.id) }) {
+            select(m.id)
+        }
+    }
+
     /// The member gets its size while it is still hidden, appears over the one shown so far, and
     /// only then that one is hidden, so that neither the desktop nor a wrong size is seen.
     /// `covered`: hide the exchange behind a cover if it takes long. Not used when macOS already
@@ -272,6 +288,7 @@ final class Clan: ObservableObject {
     func select(_ id: String, covered: Bool = true) {
         guard !dragging, let member = state.members.first(where: { $0.id == id }) else { return }
         used?()
+        opening[member.bundleID] = nil
         let changes = activeID != id || !attached
         // Another window of the app already on show just comes to the front.
         let sameApp = attached && activeID.flatMap(self.member)?.bundleID == member.bundleID
@@ -574,8 +591,7 @@ final class Clan: ObservableObject {
         let active = activeID.flatMap(member)?.bundleID
         for m in state.members where m.bundleID != active {
             guard let a = app(m.id), !a.isHidden else { continue }
-            note { try hidden.insert(m.bundleID, pid: a.processIdentifier) }
-            a.hide()
+            hide(a, m.bundleID)
         }
         fitHiddenSoon()
     }
@@ -604,6 +620,11 @@ final class Clan: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work) // hiding takes a moment
     }
 
+    private func hide(_ app: NSRunningApplication, _ bundleID: String) {
+        note { try hidden.insert(bundleID, pid: app.processIdentifier) }
+        app.hide()
+    }
+
     private func unhide(_ app: NSRunningApplication) {
         app.unhide()
         if let id = app.bundleIdentifier { note { try hidden.remove(id) } }
@@ -619,6 +640,7 @@ final class Clan: ObservableObject {
     func showAll() { state.members.forEach { app($0.id).map(unhide) } }
 
     private func activated(_ app: NSRunningApplication) {
+        if let id = app.bundleIdentifier, isKeptBack(id) { return hide(app, id) }
         guard let id = app.bundleIdentifier, let first = state.members(of: id).first, !lockedIDs.contains(first.id),
               // A late event about an app that is no longer in front must not switch back to it.
               NSWorkspace.shared.frontmostApplication?.bundleIdentifier == id else { return }
@@ -640,12 +662,56 @@ final class Clan: ObservableObject {
         }
     }
 
-    private func open(_ m: Member) {
+    private func open(_ m: Member, hidden: Bool = false, done: @escaping (NSRunningApplication?) -> Void = { _ in }) {
         let config = NSWorkspace.OpenConfiguration()
-        config.activates = true
+        config.activates = !hidden
+        config.hides = hidden
         let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: m.bundleID) ?? URL(fileURLWithPath: m.path)
-        NSWorkspace.shared.openApplication(at: url, configuration: config) { [log] _, error in
+        NSWorkspace.shared.openApplication(at: url, configuration: config) { [log] app, error in
             if let error { log.error("cannot open \(m.bundleID, privacy: .public): \(error.localizedDescription, privacy: .public)") }
+            DispatchQueue.main.async { done(app) }
+        }
+    }
+
+    // MARK: Opening the whole group
+
+    var canOpenMore: Bool { state.members.contains { app($0.id) == nil } }
+
+    /// Opens the apps that are not running, out of sight like every member that is not the chosen one.
+    func openAll() {
+        openedAll = Date()
+        for id in Set(state.members.map(\.bundleID)) where app(id) == nil && opening[id] == nil {
+            guard let m = state.members(of: id).first else { continue }
+            opening[id] = .distantFuture
+            open(m, hidden: true) { [weak self] app in
+                guard let self, self.opening[id] != nil else {
+                    // Chosen by the user meanwhile, or the group was closed.
+                    if let self, let app, self.tokens.isEmpty { self.unhide(app) }
+                    return
+                }
+                self.opening[id] = app == nil ? nil : Date() + 6
+                if let app { self.keepBack(app, id) }
+            }
+        }
+    }
+
+    /// Some apps come up by themselves once they have started, or again with their first window.
+    private func keepBack(_ app: NSRunningApplication, _ id: String) {
+        guard let until = opening[id], !app.isTerminated else { return }
+        guard !state.members(of: id).isEmpty else { opening[id] = nil; return unhide(app) }
+        note { try hidden.insert(id, pid: app.processIdentifier) } // opened hidden: ours to show again
+        if !app.isHidden { app.hide() }
+        guard Date() < until else { opening[id] = nil; return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.keepBack(app, id) }
+    }
+
+    /// Whether an app that comes to the front does so by itself while the group is being opened, not
+    /// because the user went to it in the Dock or with ⌘Tab.
+    private func isKeptBack(_ id: String) -> Bool {
+        guard opening[id] != nil else { return false }
+        let limit = min(1, Date().timeIntervalSince(openedAll) - 0.1) // the click on the menu does not count
+        return ![CGEventType.leftMouseDown, .flagsChanged].contains {
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) < limit
         }
     }
 
@@ -1137,6 +1203,7 @@ extension Clan {
             state.setTitle("To-do list", of: m.id)
             state.add(Member(bundleID: m.bundleID, name: m.name, path: m.path, key: "2", title: "main.swift — app_clan"))
         }
+        state.tint = .green
         runningIDs = Set(state.members.dropLast().map(\.id))
         activeID = state.members.first?.id
         if state.members.count > 1 { badges = [state.members[1].id: "3"] }

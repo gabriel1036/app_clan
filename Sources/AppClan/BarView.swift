@@ -56,7 +56,7 @@ struct BarView: View {
                 .background(Color(nsColor: ShellStyle.color))
                 .clipShape(UnevenRoundedRectangle(topLeadingRadius: ShellStyle.outerRadius, bottomLeadingRadius: ShellStyle.outerRadius))
         }
-        .overlay { if dropping { RoundedRectangle(cornerRadius: 12).stroke(Color.accentColor, lineWidth: 2).padding(5).allowsHitTesting(false) } }
+        .overlay { if dropping { RoundedRectangle(cornerRadius: 12).stroke(clan.state.accent, lineWidth: 2).padding(5).allowsHitTesting(false) } }
         .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
             for p in providers {
                 _ = p.loadObject(ofClass: URL.self) { url, _ in
@@ -90,7 +90,7 @@ private extension BarView {
     /// from one to the next.
     @ViewBuilder var marker: some View {
         if let i = clan.state.members.firstIndex(where: { $0.id == clan.activeID }) {
-            Capsule().fill(Color.accentColor).frame(width: 4, height: 28).padding(.trailing, 3)
+            Capsule().fill(clan.state.accent).frame(width: 4, height: 28).padding(.trailing, 3)
                 .offset(y: CGFloat(i) * Reorder.step + (MemberButton.height - 28) / 2)
                 .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: clan.activeID)
                 .modifier(Shift(y: reorder.shift(i, id: clan.activeID ?? ""), instant: reorder.held && reorder.id == clan.activeID))
@@ -111,6 +111,7 @@ struct MemberButton: View {
     @ObservedObject var clan: Clan
     let member: Member
     let index: Int
+    @ObservedObject private var hotKeys = HotKeys.shared
     static let height: CGFloat = 50, spacing: CGFloat = 4, icon: CGFloat = 34
     private var fullName: String {
         let window = member.title.flatMap { $0.isEmpty ? nil : $0 }
@@ -148,7 +149,7 @@ struct MemberButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(index < 9 ? "\(fullName)  ⌃⌥\(index + 1)" : fullName)
+        .help([fullName, hotKeys.keys[.app(index)]?.label].compactMap { $0 }.joined(separator: "  "))
         .accessibilityLabel(fullName)
         // Dragging is out of reach for VoiceOver.
         .accessibilityAction(named: "Move Up") { clan.move(member.id, by: -1) }
@@ -171,19 +172,70 @@ struct MemberButton: View {
 
 private extension MemberButton {
     func rename() {
-        NSApp.activate()
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
-        field.stringValue = member.customName ?? ""
-        field.placeholderString = member.title.map { WindowTitle.short($0, app: member.name) } ?? member.name
-        let alert = NSAlert()
-        alert.messageText = String(localized: "Name for \(clan.caption(member) ?? member.name)")
-        alert.informativeText = String(localized: "The name appears below the icon in the list. Leave it empty to use the automatic name again.")
-        alert.icon = NSWorkspace.shared.icon(forFile: member.path)
-        alert.accessoryView = field
-        alert.addButton(withTitle: String(localized: "Save"))
-        alert.addButton(withTitle: String(localized: "Cancel"))
-        alert.window.initialFirstResponder = field
-        if alert.runModal() == .alertFirstButtonReturn { clan.rename(member.id, to: field.stringValue) }
+        let name = askName(member.customName, instead: member.title.map { WindowTitle.short($0, app: member.name) } ?? member.name,
+                           title: String(localized: "Name for \(clan.caption(member) ?? member.name)"),
+                           info: String(localized: "The name appears below the icon in the list. Leave it empty to use the automatic name again."),
+                           icon: NSWorkspace.shared.icon(forFile: member.path))
+        if let name { clan.rename(member.id, to: name) }
+    }
+}
+
+/// nil when the user cancels. `instead`: what is used when the name is left empty.
+private func askName(_ name: String?, instead: String, title: String, info: String, icon: NSImage?) -> String? {
+    NSApp.activate()
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+    field.stringValue = name ?? ""
+    field.placeholderString = instead
+    let alert = NSAlert()
+    alert.messageText = title
+    alert.informativeText = info
+    alert.icon = icon
+    alert.accessoryView = field
+    alert.addButton(withTitle: String(localized: "Save"))
+    alert.addButton(withTitle: String(localized: "Cancel"))
+    alert.window.initialFirstResponder = field
+    return alert.runModal() == .alertFirstButtonReturn ? field.stringValue : nil
+}
+
+extension ClanState {
+    /// Marks the app in use.
+    var accent: Color { tint.map { Color(nsColor: $0.color) } ?? .accentColor }
+}
+
+extension GroupColor {
+    var color: NSColor {
+        switch self {
+        case .red: .systemRed
+        case .orange: .systemOrange
+        case .yellow: .systemYellow
+        case .green: .systemGreen
+        case .blue: .systemBlue
+        case .purple: .systemPurple
+        case .pink: .systemPink
+        case .gray: .systemGray
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .red: String(localized: "Red")
+        case .orange: String(localized: "Orange")
+        case .yellow: String(localized: "Yellow")
+        case .green: String(localized: "Green")
+        case .blue: String(localized: "Blue")
+        case .purple: String(localized: "Purple")
+        case .pink: String(localized: "Pink")
+        case .gray: String(localized: "Gray")
+        }
+    }
+
+    /// For menus, which draw symbols in the text's colour only.
+    var dot: NSImage {
+        NSImage(size: NSSize(width: 12, height: 12), flipped: false) { r in
+            self.color.setFill()
+            NSBezierPath(ovalIn: r.insetBy(dx: 0.5, dy: 0.5)).fill()
+            return true
+        }
     }
 }
 
@@ -245,7 +297,17 @@ private struct MoreMenu: View {
                     ForEach(closed) { g in Button(g.clan.state.title) { later { groups.show(g) } } }
                 }
             }
+            Divider()
+            Button("Open All Apps", action: clan.openAll).disabled(!clan.canOpenMore)
+            Button("Rename Group…") { later(rename) }
+            Picker("Color", selection: Binding(get: { clan.state.tint }, set: clan.setTint)) {
+                Text("None").tag(GroupColor?.none)
+                ForEach(GroupColor.allCases) { c in
+                    Label { Text(verbatim: c.title) } icon: { Image(nsImage: c.dot) }.tag(GroupColor?.some(c))
+                }
+            }
             if let g = groups.group(of: clan) {
+                Divider()
                 Button("Close This Group Window") { later { groups.close(g) } }
                 Button("Delete This Group…") { later { confirmDelete(g) } }
             }
@@ -253,14 +315,25 @@ private struct MoreMenu: View {
                 Divider()
                 Button("Show Unread Counts (needs permission for the Dock)") { AX.canControl([AX.dockID], ask: true) }
             }
+            Divider()
+            Button("Settings…") { later(SettingsWindow.show) }
         } label: { Image(systemName: "ellipsis") }
             .menuStyle(.button).buttonStyle(BarButtonStyle()).menuIndicator(.hidden).fixedSize()
-            .help("Open, close or delete groups")
+            .help("This group, other groups and settings")
             .accessibilityLabel("More group actions")
     }
 
     /// After the menu is done: closing takes away the view the menu belongs to.
     private func later(_ action: @escaping () -> Void) { RunLoop.main.perform(action) }
+
+    private func rename() {
+        var unnamed = clan.state
+        unnamed.rename(to: "")
+        let name = askName(clan.state.name, instead: unnamed.title, title: String(localized: "Name for this group"),
+                           info: String(localized: "The name appears in menus and in Mission Control. Leave it empty to use the names of the apps again."),
+                           icon: nil)
+        if let name { clan.renameGroup(to: name) }
+    }
 
     private func confirmDelete(_ g: Group) {
         if !g.clan.state.members.isEmpty {
