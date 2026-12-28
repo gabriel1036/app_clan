@@ -26,8 +26,8 @@ Quy tắc chung:
 Đã xong trên nhánh `claude/sweet-lederberg-6a357c`: kéo sắp xếp icon, tiếng Anh, nút **+** mới, plan này và
 GitHub Actions (`.github/workflows/ci.yml`: test, build, ảnh `--snapshot`). `main` chưa đổi.
 
-Giai đoạn 1, 2 và 3 đã viết xong ngay trên Mac, mỗi giai đoạn một nhánh tách từ nhánh trước, chưa gộp:
-`claude/phase-1-settings` (0.2.0), `claude/phase-2-tabs` (0.3.0), `claude/phase-3-search` (0.4.0).
+Giai đoạn 1 đến 4 đã viết xong ngay trên Mac, mỗi giai đoạn một nhánh tách từ nhánh trước, chưa gộp:
+`claude/phase-1-settings` (0.2.0), `claude/phase-2-tabs` (0.3.0), `claude/phase-3-search` (0.4.0), `claude/phase-4-split` (0.5.0).
 Đã thử với cửa sổ thật và chuột giả. Kéo bằng chuột thật và hai màn hình chưa được thử.
 
 Giai đoạn 5 (notarize, tự cập nhật) đã bỏ ngày 2026-12-28.
@@ -103,6 +103,14 @@ Giai đoạn 5 (notarize, tự cập nhật) đã bỏ ngày 2026-12-28.
 - Bấm chuột phải vào icon → **Add New Windows Automatically**, lưu theo app trong nhóm.
 - Dựa trên `refreshWindows()`: cửa sổ mới xuất hiện trong `freeWindows` thì được thêm. `AX.windows` đã lọc hộp thoại và bảng công cụ.
 - `add(window:)` hiện luôn chuyển sang cửa sổ vừa thêm. Cần kiểu thêm im lặng khi app đó không ở phía trước.
+- Icon tự thêm thì tự mất khi cửa sổ của nó đóng (`ClanState.goesWithWindow`). App đang thoát cũng đóng cửa sổ trước, nên đợi một chút rồi
+  mới bỏ icon; app thoát hẳn thì icon được giữ.
+- Mọi cửa sổ của app đã đóng thì cửa sổ mở sau đó thuộc về icon gốc, để giữ cặp cạnh nhau và chỗ trong danh sách. Tiêu đề cho biết rõ là của
+  icon khác thì về icon đó (`ClanState.iconForNextWindow`).
+- **Đóng cửa sổ** trong menu của icon thay cho **Thoát**, vì thoát thì mọi cửa sổ khác của app cũng mất (`Clan.closeWindow`). Nó bấm nút đỏ của
+  cửa sổ, nên app vẫn hỏi lưu như thường.
+- App đang ẩn có khi chỉ cho thấy cửa sổ chính. Vì vậy cửa sổ có sẵn của nó chỉ được loại khỏi "cửa sổ mới" khi app hiện ra (`Clan.openBefore`).
+- Mỗi icon thêm sau có số thứ tự cố định (`Member.number`), dùng làm tên khi tiêu đề không nói lên cửa sổ nào, như với Terminal.
 
 ### 3.3 Kéo cửa sổ vào danh sách (M)
 - `WindowCatch.swift` theo dõi cửa sổ ngoài nhóm khi đang bị kéo. Con trỏ vào danh sách thì sáng lên, thả ra thì thêm.
@@ -119,16 +127,33 @@ Giai đoạn 5 (notarize, tự cập nhật) đã bỏ ngày 2026-12-28.
 
 ## Giai đoạn 4 – Chia đôi trong nhóm (0.5.0)
 
-Phần khó nhất: `Clan` hiện chỉ giữ **một** `activeID`, `window`, `windowFrame`, `observer`, `follower`.
+Phần khó nhất: `Clan` giữ **một** `activeID`, `window`, `windowFrame`, `observer`, `follower`.
 
-1. **Thử nghiệm ngắn (S), quyết định làm tiếp hay dừng.** Hai app cùng hiện, cùng nổi lên khi bấm một trong hai, không nháy, thử trên hai màn hình.
-2. **Tách `Pane` (L), không đổi hành vi.** Chuyển trạng thái của một cửa sổ từ `Clan` sang `Pane`; `Clan` giữ một hoặc hai pane và biết pane nào đang dùng. Phát hành riêng bước này nếu cần, để dễ tìm lỗi.
-3. **Hai pane (L).** `hideOthers` giữ lại cả hai app; bấm vào app ở pane kia chỉ đổi pane đang dùng; kéo hoặc phóng to một cửa sổ thì áp dụng cho cả nhóm.
-4. **Thanh chia (M).** Kéo thì chỉ vạch di chuyển, thả ra mới đổi cỡ hai cửa sổ, vì nhiều app đổi cỡ chậm. Double click để chia đều. Tôn trọng cỡ tối thiểu của app.
-5. **Giao diện (S).** Bấm chuột phải vào icon hoặc tab → **Show Side by Side**; hai mục đang ghép được đánh dấu. Lưu cặp, hướng và tỉ lệ trong `ClanState`.
+1. **Thử nghiệm ngắn (S): làm tiếp được.** Đưa cửa sổ của app không ở phía trước lên bằng `AXRaise` thì nó nằm ngay sau cửa sổ đang dùng,
+   trên app thứ ba, sau 8–31 ms và không lấy mất focus; đúng 12/12 lần trên cả hai màn hình. Hai cửa sổ của cùng một app thì focus đi theo
+   cửa sổ được đưa lên, nên phải đưa cửa sổ đang dùng lên lại lần nữa.
+2. **Không tách `Pane`.** Luồng một cửa sổ giữ nguyên, tránh làm hỏng cách dùng hằng ngày. Cửa sổ thứ hai nằm ở `Clan.mate`, và mọi việc của hai
+   cửa sổ ở phần "Two members at once" của `Clan.swift`. Phần tính toán ở `Split.swift`, có test.
+3. **Hai cửa sổ (L).** `hideOthers` giữ lại cả hai app; bấm vào cửa sổ kia chỉ đổi cửa sổ đang dùng (`turnToMate`), rồi cửa sổ còn lại được đưa
+   lên theo (`liftMate`). Kéo, đổi cỡ, phóng to hay xếp nửa màn hình một cửa sổ thì áp dụng cho cả nhóm (`Split.follow`).
+   Cửa sổ còn lại đôi khi vẫn nằm sau app khác, vì macOS chưa đưa xong app kia lên trước, nên `liftMate` xem lại thêm hai lần.
+   macOS phóng cửa sổ từng bước một, nên cửa sổ phải đứng ở một chỗ đủ 0,12 giây mới tính là đã yên (`Clan.rest`).
+   Nền phải nằm ngay sau hai cửa sổ; có cửa sổ của app khác chen vào giữa thì xếp lại (`Shell.isStacked`).
+   Đóng một trong hai cửa sổ thì nhận ra ngay, kể cả khi cả hai là của cùng một app (`WindowObserver.watchClosing`).
+4. **Thanh chia (M).** `Divider.swift`: kéo thì chỉ vạch di chuyển, thả ra mới đổi cỡ hai cửa sổ, vì nhiều app đổi cỡ chậm. Double click để chia đều.
+   Cỡ tối thiểu và tối đa của app được tìm ra khi xếp (`Fitting`), vì macOS không cho biết trước.
+5. **Giao diện (S).** Bấm chuột phải vào icon hoặc tab → **Show Side by Side With**; hai mục đang ghép nằm trong một khung chung.
+6. **Nhiều cặp trong một nhóm (M).** `ClanState.pairs` giữ hướng và tỉ lệ của từng cặp; file cũ có một `pair` vẫn mở được. Mỗi mục ở trong nhiều nhất
+   một cặp. Hai mục của một cặp luôn liền nhau trong danh sách và được kéo như một khối (`ClanState.blocks`, `Rearrangement`).
+7. **Mép dưới bằng nhau (S).** Terminal chỉ cao theo từng dòng chữ. Cửa sổ bên cạnh được xếp thấp theo khi chênh dưới 50 điểm (`Fitting`), khung của
+   nhóm thì giữ nguyên để không nhỏ dần. Chênh nhiều hơn, như Calculator, thì phần trống được lấp bằng màu của danh sách (`Split.rest`).
+8. **Hộp thoại luôn thấy được (S).** App trong nhóm tự lên phía trước nên từng che mất hộp thoại, và cả danh sách bị treo theo. Mọi hộp thoại đi qua
+   `Dialog.run`: ở trên cùng đến khi được trả lời, danh sách vẫn bấm được (`worksWhenModal`) và App Clan vẫn thoát được.
+9. **Khoá màn hình (S).** Khi đó macOS không cho đọc cửa sổ nào, trông như app đã đóng hết. `Clan.isAway` chặn mọi kết luận trong lúc này, để cặp
+   không bị tách và icon không mất.
 
-**Giới hạn bản đầu:** tối đa hai app; trong Mission Control hai cửa sổ hiện riêng.
-**Xong khi:** một cặp app chuyển qua lại, kéo, phóng to và mở lại sau khi khởi động vẫn đúng chỗ.
+**Giới hạn bản đầu:** mỗi cặp hai app; trong Mission Control hai cửa sổ hiện riêng.
+**Xong khi:** nhiều cặp app trong một nhóm chuyển qua lại, kéo, phóng to và mở lại sau khi khởi động vẫn đúng chỗ.
 
 ---
 

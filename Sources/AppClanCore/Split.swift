@@ -1,0 +1,193 @@
+import CoreGraphics
+
+/// Two members that are shown together.
+public struct Pair: Codable, Equatable {
+    /// The left or upper one, and the other.
+    public private(set) var first: String, second: String
+    /// How much of the room the first one gets.
+    public var share: CGFloat = 0.5
+    private var stacked: Bool?
+    /// One above the other instead of side by side.
+    public var isStacked: Bool {
+        get { stacked ?? false }
+        set { stacked = newValue ? true : nil }
+    }
+
+    public init(_ first: String, _ second: String) { (self.first, self.second) = (first, second) }
+
+    public func other(than id: String) -> String? { id == first ? second : id == second ? first : nil }
+
+    /// They change places; each keeps its size.
+    public mutating func swap() { (first, second, share) = (second, first, 1 - share) }
+}
+
+/// How two windows share the group's place, the area. Lengths are measured along the line on which the
+/// windows follow each other.
+public enum Split {
+    /// Between the windows. The divider is there.
+    public static let gap: CGFloat = 8
+    /// The divider leaves each window at least this much.
+    public static let least: CGFloat = 180
+
+    static func length(_ s: CGSize, _ stacked: Bool) -> CGFloat { stacked ? s.height : s.width }
+    static func across(_ s: CGSize, _ stacked: Bool) -> CGFloat { stacked ? s.width : s.height }
+
+    /// Length of the first window, on whole points.
+    static func first(_ share: CGFloat, of area: CGRect, _ stacked: Bool) -> CGFloat {
+        let room = length(area.size, stacked) - gap, least = min(Self.least, (room / 2).rounded(.down))
+        return min(max((room * share).rounded(), least), room - least)
+    }
+
+    /// Cuts an area in two.
+    static func cut(_ area: CGRect, first: CGFloat, second: CGFloat, _ stacked: Bool) -> (first: CGRect, second: CGRect) {
+        if stacked {
+            return (CGRect(x: area.minX, y: area.minY, width: area.width, height: first),
+                    CGRect(x: area.minX, y: area.minY + first + gap, width: area.width, height: second))
+        }
+        return (CGRect(x: area.minX, y: area.minY, width: first, height: area.height),
+                CGRect(x: area.minX + first + gap, y: area.minY, width: second, height: area.height))
+    }
+
+    /// The place of the divider when it is let go at `p`: how much the first window gets.
+    public static func share(at p: CGPoint, in area: CGRect, stacked: Bool) -> CGFloat {
+        let room = length(area.size, stacked) - gap
+        guard room > 0 else { return 0.5 }
+        let wanted = (stacked ? p.y - area.minY : p.x - area.minX) - gap / 2
+        return first(wanted / room, of: area, stacked) / room
+    }
+
+    /// Between two windows, all the way across the area.
+    public static func divider(in area: CGRect, after first: CGRect, before second: CGRect, stacked: Bool) -> CGRect {
+        if stacked {
+            let y = min(first.maxY, second.minY - gap)
+            return CGRect(x: area.minX, y: y, width: area.width, height: max(second.minY - y, gap))
+        }
+        let x = min(first.maxX, second.minX - gap)
+        return CGRect(x: x, y: area.minY, width: max(second.minX - x, gap), height: area.height)
+    }
+
+    /// What the shorter one of the two leaves empty beside the longer one.
+    public static func rest(_ first: CGRect, _ second: CGRect, stacked: Bool) -> CGRect? {
+        let all = first.union(second)
+        return [first, second].map { w in
+            stacked ? CGRect(x: w.maxX, y: w.minY, width: all.maxX - w.maxX, height: w.height)
+                : CGRect(x: w.minX, y: w.maxY, width: w.width, height: all.maxY - w.maxY)
+        }.first { across($0.size, stacked) > 0.5 }
+    }
+
+    /// The area and the first window's share after the user pulled at one of the windows, which went from
+    /// `old` to `now`. Its outer edges are the group's; the inner one divides the two.
+    public static func pulled(_ area: CGRect, first: Bool, from old: CGRect, to now: CGRect, stacked: Bool) -> (area: CGRect, share: CGFloat) {
+        var (minX, maxX, minY, maxY) = (area.minX, area.maxX, area.minY, area.maxY)
+        if stacked || first { minX += now.minX - old.minX }
+        if stacked || !first { maxX += now.maxX - old.maxX }
+        if !stacked || first { minY += now.minY - old.minY }
+        if !stacked || !first { maxY += now.maxY - old.maxY }
+        let area = CGRect(x: minX, y: minY, width: max(maxX - minX, 2 * least + gap), height: max(maxY - minY, least))
+        let line = first ? (stacked ? now.maxY : now.maxX) + gap / 2 : (stacked ? now.minY : now.minX) - gap / 2
+        return (area, share(at: CGPoint(x: line, y: line), in: area, stacked: stacked))
+    }
+
+    /// Where a pair goes.
+    public struct Place: Equatable {
+        public var area: CGRect, share: CGFloat
+        /// Where it was before it was zoomed, to go back there.
+        public var beforeZoom: CGRect?
+        public init(area: CGRect, share: CGFloat, beforeZoom: CGRect? = nil) { (self.area, self.share, self.beforeZoom) = (area, share, beforeZoom) }
+    }
+
+    /// Where the pair goes when one of its windows went from `old` to `now` by other hands than ours: what happens
+    /// to one window happens to the whole group. nil: the app has changed its window by itself, so it goes back.
+    /// `zooming`: after a double click on a title bar.
+    public static func follow(_ now: CGRect, from old: CGRect, first: Bool, stacked: Bool, _ place: Place,
+                              in screen: CGRect, _ side: ListSide, byUser: Bool, zooming: Bool = false) -> Place? {
+        let resized = abs(now.width - old.width) > 1 || abs(now.height - old.height) > 1
+        // Some apps zoom a window to the size of its content only.
+        if resized, zooming || Layout.fills(now, screen, side) {
+            if let before = place.beforeZoom, Layout.fills(Layout.group(around: place.area, side), screen, side) { return Place(area: before, share: place.share) }
+            return Place(area: Layout.window(in: screen, side), share: place.share, beforeZoom: place.area)
+        }
+        let moved = !resized || Layout.isMoved(now, from: old)
+        if resized, isTiled(now, screen), moved || !byUser { return Place(area: Layout.fit(now, in: screen, side), share: place.share) }
+        if moved, byUser || !resized { return Place(area: place.area.offsetBy(dx: now.minX - old.minX, dy: now.minY - old.minY), share: place.share) }
+        guard byUser else { return nil }
+        let r = pulled(place.area, first: first, from: old, to: now, stacked: stacked)
+        return Place(area: r.area, share: r.share)
+    }
+
+    /// Whether macOS has put a window in one of its own places: the whole screen, a half or a quarter of it.
+    /// It may leave a small margin.
+    public static func isTiled(_ w: CGRect, _ screen: CGRect) -> Bool {
+        func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 20 }
+        func fits(_ a: CGFloat, _ b: CGFloat, _ start: CGFloat, _ end: CGFloat) -> Bool {
+            let middle = (start + end) / 2
+            return (near(a, start) && (near(b, end) || near(b, middle))) || (near(a, middle) && near(b, end))
+        }
+        return fits(w.minX, w.maxX, screen.minX, screen.maxX) && fits(w.minY, w.maxY, screen.minY, screen.maxY)
+    }
+}
+
+/// Finds places for two windows whose apps may not make them as small, or as large, as they are asked to.
+/// Ask both windows for `first` and `second`, tell what they took, and go on while there is something new
+/// to ask for.
+public struct Fitting {
+    /// What both take up together. Larger than wanted if they cannot get small enough, and smaller if
+    /// neither can fill it.
+    public private(set) var area: CGRect
+    public private(set) var first = CGRect.zero, second = CGRect.zero
+    private var wanted: CGRect, share: CGFloat, stacked: Bool, room: CGRect
+    private var least: (CGFloat, CGFloat) = (0, 0), most: (CGFloat, CGFloat) = (.infinity, .infinity), across: CGFloat = 0
+    /// Where both end if one of them falls a little short of the area, as a terminal does, whose window goes
+    /// by whole lines of text. nil once the other one has not taken that.
+    private var end: CGFloat? = .infinity
+
+    /// `room`: where the area has to stay, as far as it fits there. `known`: found out about the same two
+    /// windows before; it holds for an area of the same size, divided alike.
+    public init(in area: CGRect, share: CGFloat, stacked: Bool, room: CGRect, known: Fitting? = nil) {
+        if let known, known.wanted.size == area.size, known.share == share, known.stacked == stacked, known.room.size == room.size {
+            self = known
+            (wanted, self.room) = (area, room)
+        } else {
+            (self.area, wanted, self.share, self.stacked, self.room) = (area, area, share, stacked, room)
+        }
+        place()
+    }
+
+    /// `one` and `two`: the sizes the windows have taken. Returns whether they are to be asked for other places.
+    public mutating func learn(_ one: CGSize, _ two: CGSize) -> Bool {
+        let before = (first, second)
+        func note(_ asked: CGRect, _ taken: CGSize, _ least: inout CGFloat, _ most: inout CGFloat) {
+            let a = Split.length(asked.size, stacked), t = Split.length(taken, stacked)
+            if t > a + 1 { least = max(least, t) }
+            // Not for a few points: a terminal's window, for one, changes by whole characters.
+            if t < a - 30 { most = min(most, max(t, least)) }
+        }
+        note(first, one, &least.0, &most.0)
+        note(second, two, &least.1, &most.1)
+        let asked = Split.across(first.size, stacked), whole = Split.across(area.size, stacked)
+        for taken in [one, two].map({ Split.across($0, stacked) }) {
+            across = max(across, taken)
+            if asked < whole {
+                if abs(taken - asked) > 1 { end = nil }
+            } else if taken < whole - 1, taken > whole - 50 { end = end.map { min($0, taken) } }
+        }
+        place()
+        return before != (first, second)
+    }
+
+    private mutating func place() {
+        let total = Split.length(wanted.size, stacked) - Split.gap
+        func limited(_ x: CGFloat, _ least: CGFloat, _ most: CGFloat) -> CGFloat { max(min(x, most), least) }
+        var a = limited(Split.first(share, of: wanted, stacked), least.0, most.0)
+        let b = limited(total - a, least.1, most.1)
+        a = limited(total - b, least.0, most.0)
+        let long = a + Split.gap + b, wide = max(Split.across(wanted.size, stacked), min(across, Split.across(room.size, stacked)))
+        if wide != Split.across(area.size, stacked) { end = .infinity } // to be found out anew
+        area.size = stacked ? CGSize(width: wide, height: long) : CGSize(width: long, height: wide)
+        area.origin.x = max(min(wanted.minX, room.maxX - area.width), room.minX)
+        area.origin.y = max(min(wanted.minY, room.maxY - area.height), room.minY)
+        var both = area
+        if let end { both.size = stacked ? CGSize(width: min(wide, end), height: long) : CGSize(width: long, height: min(wide, end)) }
+        (first, second) = Split.cut(both, first: a, second: b, stacked)
+    }
+}

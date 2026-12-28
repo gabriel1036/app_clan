@@ -22,8 +22,7 @@ extension Groups {
         for g in all.filter({ $0 === current }) + all.filter({ $0 !== current }) {
             let clan = g.clan, group = clan.state.title
             for m in clan.state.members {
-                let window = clan.windowTitles[m.id] ?? m.title ?? "", short = WindowTitle.short(window, app: m.name)
-                let title = m.customName ?? (short.isEmpty ? m.name : short)
+                let window = clan.windowTitles[m.id] ?? m.title ?? "", title = m.label(title: window)
                 items.append(SearchItem(id: "\(clan.store.url.lastPathComponent)/\(m.id)", path: m.path, title: title,
                                         detail: (title == m.name ? [group] : [m.name, group]).joined(separator: " – "),
                                         names: [title, m.name], more: [window, group], running: clan.app(m.id) != nil) { [weak self, weak g] in
@@ -33,7 +32,7 @@ extension Groups {
             guard g.isOpen else { continue }
             for w in clan.freeWindows {
                 guard let path = clan.state.members(of: w.bundleID).first?.path else { continue }
-                free.append(SearchItem(id: "window/\(w.id)", path: path, title: WindowTitle.short(w.label, app: w.app),
+                free.append(SearchItem(id: "window/\(w.id)", path: path, title: WindowTitle.telling(w.title, app: w.app, bundleID: w.bundleID) ?? w.label,
                                        detail: [w.app, String(localized: "Add to “\(group)”")].joined(separator: " – "),
                                        names: [w.label, w.app], more: [], adds: true) { [weak clan] in clan?.add(window: w) })
             }
@@ -110,6 +109,7 @@ final class SearchPanel: NSPanel {
         isReleasedWhenClosed = false
         level = .modalPanel // above a raised app list
         hidesOnDeactivate = false
+        worksWhenModal = true
         collectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary, .transient, .ignoresCycle]
         isOpaque = false
         backgroundColor = .clear
@@ -145,7 +145,7 @@ final class SearchPanel: NSPanel {
     private func choose(_ item: SearchItem?) {
         guard let item else { return NSSound.beep() }
         close()
-        RunLoop.main.perform(item.choose) // once the panel has given the keyboard back
+        RunLoop.main.soon(item.choose) // once the panel has given the keyboard back
     }
 }
 

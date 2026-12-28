@@ -66,24 +66,8 @@ final class WindowCatch {
         follow()
         guard let p = pressed, p.moves, let clan = target?.clan else { return end() }
         end()
-        let mouse = NSEvent.mouseLocation
-        let atEdge = NSScreen.screens.contains { $0.frame.insetBy(dx: -1, dy: -1).contains(mouse) && !$0.frame.insetBy(dx: 24, dy: 24).contains(mouse) }
-        Self.whenAtRest(p.window, for: atEdge ? 3 : 1) { clan.add(window: p.window, of: p.app) }
-    }
-
-    /// Once macOS has let go of the window. One released at the edge of a display it tiles, which takes a
-    /// moment; put in the group before that, the group would take on the size of the tile.
-    /// `ticks`: how many tenths of a second it has to lie still.
-    private static func whenAtRest(_ window: CGWindowID, for ticks: Int, _ act: @escaping () -> Void) {
-        var last = WindowFollower.frame(of: window), still = 0, all = 0
-        Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { t in
-            let now = WindowFollower.frame(of: window)
-            still = now == last ? still + 1 : 0
-            (last, all) = (now, all + 1)
-            guard still >= ticks || all > 15 else { return }
-            t.invalidate()
-            act()
-        }
+        // Put in the group before macOS has tiled it, the group would take on the size of the tile.
+        WindowFollower.whenAtRest(p.window) { clan.add(window: p.window, of: p.app) }
     }
 
     private func end() {

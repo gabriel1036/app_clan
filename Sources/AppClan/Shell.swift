@@ -51,6 +51,16 @@ final class BackdropView: ShellDragView {
     private let label = NSTextField(labelWithString: String(localized: "The app you choose appears here"))
     var occupied = false { didSet { label.isHidden = occupied; needsDisplay = true } }
     var side = ListSide.left { didSet { center(); needsDisplay = true } }
+    /// What the shorter one of two members leaves empty, and the group whose outline goes on along it.
+    struct Rest: Equatable { let place: NSRect, group: NSRect }
+    var rest: Rest? {
+        didSet {
+            guard rest != oldValue else { return }
+            needsDisplay = true
+            window?.displayIfNeeded()
+            window?.invalidateShadow() // has this shape as well
+        }
+    }
     private lazy var middle = (x: label.centerXAnchor.constraint(equalTo: centerXAnchor), y: label.centerYAnchor.constraint(equalTo: centerYAnchor))
     /// What stands in the empty place.
     var hint: (image: Any?, frame: NSRect) { (label.picture(), label.frame) }
@@ -74,16 +84,32 @@ final class BackdropView: ShellDragView {
     }
 
     override func draw(_ dirty: NSRect) {
+        let r = ShellStyle.outerRadius
         ShellStyle.color.setFill()
-        var shape = bounds
-        if occupied { // square where it meets the member
-            switch side {
-            case .left: shape.size.width += ShellStyle.outerRadius
-            case .top: shape.origin.y -= ShellStyle.outerRadius; shape.size.height += ShellStyle.outerRadius
-            }
+        func fill(_ outline: NSRect, in part: NSRect) {
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(rect: part).addClip()
+            NSBezierPath(roundedRect: outline, xRadius: r, yRadius: r).fill()
+            NSGraphicsContext.restoreGraphicsState()
         }
-        NSBezierPath(rect: bounds).addClip()
-        NSBezierPath(roundedRect: shape, xRadius: ShellStyle.outerRadius, yRadius: ShellStyle.outerRadius).fill()
+        guard occupied else { return fill(bounds, in: bounds) }
+        // Along the list, and square where it meets the member.
+        var part = bounds, outline: NSRect
+        let deep = side.thickness + ShellStyle.overlap
+        switch side {
+        case .left:
+            part.size.width = deep
+            outline = part
+            outline.size.width += r
+        case .top:
+            part.origin.y = bounds.maxY - deep
+            part.size.height = deep
+            outline = part
+            outline.origin.y -= r
+            outline.size.height += r
+        }
+        fill(outline, in: part)
+        if let rest { fill(rest.group, in: rest.place) }
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { frame.contains(point) ? self : nil }
@@ -302,6 +328,7 @@ private final class ShellPanel: NSPanel {
         isFloatingPanel = false
         level = .normal
         hidesOnDeactivate = false
+        worksWhenModal = true // a dialog must not hold up the list
         isOpaque = false
         backgroundColor = .clear
         hasShadow = shadow
@@ -310,13 +337,14 @@ private final class ShellPanel: NSPanel {
         collectionBehavior = Self.behavior(role)
         contentView = content
         menuToken = NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil) { [weak self] _ in
-            RunLoop.main.perform { self?.menuClosed() } // once the menu is done
+            RunLoop.main.soon { self?.menuClosed() } // once the menu is done
         }
     }
     deinit { menuToken.map(NotificationCenter.default.removeObserver) }
 }
 
-/// From front to back: corner fillers and app list, member window, backdrop.
+/// From front to back: corner fillers and app list, member window, backdrop. Two members have the divider
+/// between them, which is in front of both like the list.
 ///
 /// The list is above the member window so that the member's shadow and outline do not fall on it;
 /// that shadow is what makes two adjacent windows look like two windows.
@@ -329,6 +357,19 @@ final class Shell {
     private let bar: ShellPanel
     private let backdrop: ShellPanel
     private let cornerPanels: [ShellPanel]
+    let dividerView: DividerView
+    /// At the ends of the divider, and where the shorter one of the two windows leaves something empty.
+    let jointViews = [JointView(), JointView()]
+    private let divider: ShellPanel
+    private let joints: [ShellPanel]
+    /// On screen only while two members are shown.
+    private var dividerPanels: [ShellPanel] { [divider] + joints }
+    private let lineView = LineView()
+    private let line: ShellPanel
+    /// The two windows the divider is between.
+    private var split: (first: CGRect, second: CGRect)?
+    /// Another member is coming up over the two, see `sinkDivider`.
+    private var sunk = false
     private let coverView = CoverView()
     private let coverPanel: ShellPanel
     private var coverID = 0
@@ -338,7 +379,7 @@ final class Shell {
     private(set) var side = ListSide.left
     private var glide: Timer?
     private var heading: CGRect?
-    /// The member window the panels are stacked around.
+    /// The member window the panels are stacked around, the one in front if there are two.
     private var memberNumber: CGWindowID?
     private(set) var strip: MissionStrip?
     private var raised = false
@@ -383,6 +424,11 @@ final class Shell {
         bar.reorder = reorder
         backdrop = ShellPanel(content: backdropView, shadow: true, activating: true)
         cornerPanels = corners.map { ShellPanel(content: $0, clickThrough: true) }
+        dividerView = DividerView(clan: clan)
+        divider = ShellPanel(content: dividerView)
+        joints = jointViews.map { ShellPanel(content: $0, clickThrough: true) }
+        line = ShellPanel(content: lineView, clickThrough: true)
+        line.level = .floating
         coverPanel = ShellPanel(content: coverView, clickThrough: true)
         coverPanel.level = .floating // the incoming member must appear beneath it
         coverPanel.alphaValue = 0
@@ -400,15 +446,17 @@ final class Shell {
         backdrop.becameKey = { [weak self, weak clan] in clan?.used?(); self?.noteDesktop() }
         spaceToken = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.arrived() }
-        for p in [backdrop, bar] + cornerPanels { p.wasMoved = { [weak self, weak p] in if let p { self?.moved(p) } } }
+        for p in [backdrop, bar] + cornerPanels + dividerPanels { p.wasMoved = { [weak self, weak p] in if let p { self?.moved(p) } } }
+        dividerView.showLine = { [weak self] in self?.showLine($0) }
         strip = MissionStrip(clan: clan, bar: bar) { [weak self] in
             guard let self, let number = self.memberNumber else { return nil }
-            return (number, self.shown)
+            return (number, self.split == nil ? self.shown : self.clan.activeFrame)
         }
     }
 
     func place(around window: CGRect, occupied: Bool, animated: Bool = false) {
         guard !dragging else { return }
+        if !occupied { divide(nil) }
         if animated, glide != nil, heading == window, alone == !occupied { return } // on its way there
         stopGlide()
         let from = shown
@@ -416,6 +464,80 @@ final class Shell {
         glide(to: window) { [weak self] x in
             self?.lay(around: x < 1 ? Layout.mix(from, window, x) : window, occupied: occupied)
         }
+    }
+
+    // MARK: The divider
+
+    /// Puts the divider between two windows, or takes it away.
+    func divide(_ windows: (first: CGRect, second: CGRect)?) {
+        let had = split != nil
+        (split, sunk) = (windows, false)
+        if windows != nil { dividerView.isStacked = clan.pair?.isStacked ?? false }
+        if !alone { layBackdrop(around: shown) }
+        guard windows != nil else {
+            if had { dividerPanels.forEach { $0.orderOut(nil) }; showLine(nil) }
+            return
+        }
+        layDivider()
+        guard !dragging else { return }
+        if rest == nil { joints[1].orderOut(nil) }
+        // In front of the two at once; `stack` follows, but not right away.
+        orderDivider(above: memberNumber)
+    }
+
+    private func layDivider() {
+        guard let split else { return }
+        let group = Layout.group(around: split.first.union(split.second), side)
+        for (panel, frame) in dividerLayout() {
+            let f = Layout.flip(frame, primaryHeight: Clan.primaryHeight)
+            if panel.frame != f { panel.setFrame(f, display: true) }
+            func inside(_ r: CGRect) -> CGRect { r.offsetBy(dx: -frame.minX, dy: -frame.minY) }
+            (panel.contentView as? JointView)?.shape = .init(first: inside(split.first), second: inside(split.second), group: inside(group), isStacked: dividerView.isStacked)
+        }
+    }
+
+    /// What the shorter one of the two windows leaves empty of the group's place.
+    private var rest: CGRect? { split.flatMap { Split.rest($0.first, $0.second, stacked: dividerView.isStacked) } }
+
+    /// Continues it under the window it lies beside.
+    private func extended(_ rest: CGRect, by d: CGFloat) -> CGRect {
+        dividerView.isStacked ? CGRect(x: rest.minX - d, y: rest.minY, width: rest.width + d, height: rest.height)
+            : CGRect(x: rest.minX, y: rest.minY - d, width: rest.width, height: rest.height + d)
+    }
+
+    /// Of the band, of the corners at its ends, and of what the shorter window leaves empty.
+    func dividerLayout() -> [(panel: NSWindow, frame: CGRect)] {
+        guard let split else { return [] }
+        let band = Self.band(split, stacked: dividerView.isStacked), r = ShellStyle.innerRadius
+        return [(divider, band), (joints[0], band.insetBy(dx: dividerView.isStacked ? 0 : -r, dy: dividerView.isStacked ? -r : 0))]
+            + (rest.map { [(joints[1], extended($0, by: r))] } ?? [])
+    }
+
+    static func band(_ w: (first: CGRect, second: CGRect), stacked: Bool) -> CGRect {
+        Split.divider(in: w.first.union(w.second), after: w.first, before: w.second, stacked: stacked)
+    }
+
+    /// `window`: the one of the two that is in front.
+    private func orderDivider(above window: CGWindowID?) {
+        guard split != nil else { return }
+        let high = raised && !sunk
+        for p in dividerPanels { p.level = high ? .floating : .normal }
+        for (p, _) in dividerLayout() {
+            if high { p.orderFrontRegardless() } else if let window { p.order(.above, relativeTo: Int(window)) }
+        }
+    }
+
+    /// Another member is about to come up over the two, and is to cover the divider as well.
+    func sinkDivider() {
+        sunk = true
+        orderDivider(above: memberNumber)
+    }
+
+    private func showLine(_ f: CGRect?) {
+        guard let f else { return line.orderOut(nil) }
+        lineView.color = clan.state.tint?.color ?? .controlAccentColor
+        line.setFrame(Layout.flip(dividerView.isStacked ? f.insetBy(dx: 0, dy: 2) : f.insetBy(dx: 2, dy: 0), primaryHeight: Clan.primaryHeight), display: true)
+        if !line.isVisible { line.orderFrontRegardless() }
     }
 
     func close() {
@@ -432,7 +554,7 @@ final class Shell {
         strip?.close()
         backdrop.removeChildWindow(bar)
         cornerPanels.forEach { bar.removeChildWindow($0) }
-        ([bar, backdrop, coverPanel] + cornerPanels).forEach { $0.orderOut(nil) }
+        ([bar, backdrop, coverPanel, line] + cornerPanels + dividerPanels).forEach { $0.orderOut(nil) }
     }
 
     /// Moves the group: a picture of it follows the mouse, see `DragFrame`, while the panels and the
@@ -445,7 +567,7 @@ final class Shell {
         unveiling?.invalidate()
         dragFrame?.fade(over: 0)
         cover(nil)
-        if !alone { raise(true, around: nil) }
+        if !alone { raise(true, around: []) }
         dragging = true
         let h = Clan.primaryHeight, side = side
         let group = Layout.flip(Layout.group(around: shown, side), primaryHeight: h)
@@ -454,9 +576,16 @@ final class Shell {
         // Within the picture, from its lower left corner.
         let place = Layout.window(in: CGRect(origin: .zero, size: group.size), side)
         let inside = Layout.flip(place, primaryHeight: group.height), list = Layout.flip(Layout.bar(beside: place, side), primaryHeight: group.height)
-        let icon = clan.state.members.first { $0.id == clan.activeID }.map { NSWorkspace.shared.icon(forFile: $0.path) }
-        let content = alone ? backdropView.hint
-            : (icon?.layerContents(forContentsScale: 2), NSRect(x: inside.midX - 36, y: inside.midY - 36, width: 72, height: 72))
+        func icon(_ id: String?, in f: CGRect) -> (image: Any?, frame: NSRect) {
+            let icon = clan.state.members.first { $0.id == id }.map { NSWorkspace.shared.icon(forFile: $0.path) }
+            return (icon?.layerContents(forContentsScale: 2), NSRect(x: f.midX - 36, y: f.midY - 36, width: 72, height: 72))
+        }
+        var content = [alone ? backdropView.hint : icon(clan.activeID, in: inside)]
+        if let split, let pair = clan.pair {
+            // Each where its window is.
+            func inPicture(_ f: CGRect) -> CGRect { Layout.flip(f.offsetBy(dx: place.minX - shown.minX, dy: place.minY - shown.minY), primaryHeight: group.height) }
+            content = [icon(pair.first, in: inPicture(split.first)), icon(pair.second, in: inPicture(split.second))]
+        }
         let picture = DragFrame(group, list: (listPicture ?? barView.picture(), list), content: content, level: .floating)
         dragFrame = picture
         // Once the picture is on screen in their place.
@@ -507,7 +636,7 @@ final class Shell {
         if on { (veiled, stacked) = (true, false) } else { veiled = false }
         NSAnimationContext.runAnimationGroup { c in
             c.duration = Self.calm ? 0 : time
-            for p in [bar, backdrop] + cornerPanels { p.animator().alphaValue = on ? 0 : 1 }
+            for p in [bar, backdrop] + cornerPanels + dividerPanels { p.animator().alphaValue = on ? 0 : 1 }
         }
     }
 
@@ -568,8 +697,8 @@ final class Shell {
     }
 
     /// Where each panel belongs around `shown`, in Accessibility coordinates.
-    private func layout(occupied: Bool) -> [(panel: ShellPanel, frame: CGRect)] {
-        Array(zip([backdrop, bar] + cornerPanels, layout(around: shown, occupied: occupied)))
+    private func layout(occupied: Bool) -> [(panel: NSWindow, frame: CGRect)] {
+        Array(zip([backdrop, bar] + cornerPanels, layout(around: shown, occupied: occupied))) + dividerLayout()
     }
 
     /// Of the backdrop, the list and the two corners.
@@ -586,7 +715,25 @@ final class Shell {
             if occupied { back.size.height = list.height + ShellStyle.overlap }
             other = CGPoint(x: window.maxX - r, y: window.minY)
         }
+        if occupied, let rest = deepRest { back = back.union(rest) }
         return [back, list] + [window.origin, other].map { CGRect(origin: $0, size: CGSize(width: r, height: r)) }
+    }
+
+    /// The part of the backdrop behind what the shorter one of two windows leaves empty. A narrow strip needs none:
+    /// it lies within that window's own shadow.
+    private var deepRest: CGRect? {
+        guard let rest, (dividerView.isStacked ? rest.width : rest.height) > ShellStyle.innerRadius else { return nil }
+        return extended(rest, by: ShellStyle.overlap)
+    }
+
+    /// Puts the backdrop behind a member, or two, at `window`. Returns its frame.
+    @discardableResult func layBackdrop(around window: CGRect, occupied: Bool = true) -> CGRect {
+        let f = layout(around: window, occupied: occupied)[0], frame = Layout.flip(f, primaryHeight: Clan.primaryHeight)
+        if backdrop.frame.size != frame.size { backdrop.setFrame(frame, display: true) }
+        else if backdrop.frame != frame { backdrop.setFrameOrigin(frame.origin) } // nothing to draw, to keep up with the mouse
+        func inside(_ r: CGRect) -> NSRect { Layout.flip(r.offsetBy(dx: -f.minX, dy: -f.minY), primaryHeight: f.height) }
+        backdropView.rest = occupied ? deepRest.map { .init(place: inside($0), group: inside(Layout.group(around: window, side))) } : nil
+        return f
     }
 
     /// macOS may still move a panel once it has been placed. AppKit is not told, see `ShellPanel.sendEvent`,
@@ -606,7 +753,7 @@ final class Shell {
         guard !dragging, !veiled, glide == nil, !alone, isShown else { return }
         let h = Clan.primaryHeight, apart = Self.apart
         func real(_ p: NSWindow) -> CGRect? { WindowFollower.frame(of: CGWindowID(p.windowNumber)) }
-        let all = layout(occupied: true).map { p, wanted -> (panel: ShellPanel, real: CGRect, wanted: CGRect) in
+        let all = layout(occupied: true).map { p, wanted -> (panel: NSWindow, real: CGRect, wanted: CGRect) in
             let known = Layout.flip(p.frame, primaryHeight: h), real = real(p) ?? known
             if apart(known, wanted) || apart(real, wanted) {
                 Logger(subsystem: "dev.appclan.mac", category: "shell")
@@ -680,7 +827,7 @@ final class Shell {
         for p in [bar] + cornerPanels { p.role = on ? .onWindow : .frame }
         if on {
             memberNumber = nil
-            raise(false, around: nil)
+            raise(false, around: [])
             joinIfAlone()
             desktop = nil // the group may have been elsewhere since it was last empty
             noteDesktop()
@@ -719,7 +866,7 @@ final class Shell {
 
     private func setStaysBehind(_ on: Bool) {
         stayID += 1
-        for p in [backdrop, bar] + cornerPanels { p.staysBehind = on }
+        for p in [backdrop, bar] + cornerPanels + dividerPanels { p.staysBehind = on }
     }
 
     /// Puts the panels on the member window's desktop. When App Clan is the active app on the desktop
@@ -729,7 +876,7 @@ final class Shell {
     /// the list than for the member. Returns whether a panel was elsewhere.
     @discardableResult private func gather() -> Bool {
         guard let memberNumber, let home = Desktop.of(Int(memberNumber)) else { return false }
-        let astray = ([backdrop, bar] + cornerPanels).filter { p in
+        let astray = ([backdrop, bar] + cornerPanels + dividerPanels).filter { p in
             p.isVisible && Desktop.of(p.windowNumber).map { $0 != home } ?? false
         }
         if !astray.isEmpty { Desktop.bring(astray, to: home) }
@@ -783,31 +930,33 @@ final class Shell {
             corners[1].corner = side == .left ? .bottomLeft : .topRight
         }
         let h = Clan.primaryHeight
-        func set(_ p: ShellPanel, _ f: CGRect) {
+        func set(_ p: NSWindow, _ f: CGRect) {
             let f = Layout.flip(f, primaryHeight: h)
             if p.frame == f { return } // the corners have moved along with the list
             // Nothing to draw for a move, which has to keep up with the mouse.
             if p.frame.size == f.size { p.setFrameOrigin(f.origin) } else { p.setFrame(f, display: true) }
         }
         backdropView.occupied = occupied
-        for (panel, frame) in layout(occupied: occupied) { set(panel, frame) }
+        layBackdrop(around: window, occupied: occupied)
+        for (panel, frame) in zip([bar] + cornerPanels, layout(around: window, occupied: occupied).dropFirst()) { set(panel, frame) }
         if coverPanel.isVisible { set(coverPanel, window) }
         verifySoon()
     }
 
-    /// Whether the list is in front of the member window and the backdrop behind it.
-    /// `order` lists window numbers from front to back.
-    func isStacked(around window: CGWindowID, order: [CGWindowID]) -> Bool {
-        guard !dragging, let member = order.firstIndex(of: window),
+    /// Whether the list is in front of the member windows and the backdrop right behind them.
+    /// `windows` and `order` go from front to back.
+    func isStacked(around windows: [CGWindowID], order: [CGWindowID]) -> Bool {
+        guard !dragging, let front = windows.first.flatMap(order.firstIndex), let rear = windows.last.flatMap(order.firstIndex),
               let list = order.firstIndex(of: CGWindowID(bar.windowNumber)),
               let back = order.firstIndex(of: CGWindowID(backdrop.windowNumber)) else { return true }
-        return list < member && member < back
+        let between = split == nil ? list : order.firstIndex(of: CGWindowID(divider.windowNumber)) ?? .max
+        return list < front && between < front && back == rear + 1
     }
 
     /// While the member is in use the list and corners stay on a higher level. macOS brings a clicked
     /// window to the front of its level; on the same level the member would come up over the list
     /// and drop its shadow on it until we notice. The backdrop stays behind the member.
-    func raise(_ on: Bool, around window: CGWindowID?) {
+    func raise(_ on: Bool, around windows: [CGWindowID]) {
         guard on != raised, !dragging else { return }
         // On a desktop that is not showing the list covers nothing. Lowered there, it would have to
         // be raised again when the user comes back, with the member's shadow on it until then.
@@ -817,19 +966,29 @@ final class Shell {
         }
         raised = on
         for p in [bar] + cornerPanels { p.level = on ? .floating : .normal }
+        if !sunk { dividerPanels.forEach { $0.level = on ? .floating : .normal } }
         // Back on the normal level the list would lie over the app the user went to.
-        if !on, let window { stack(around: window) }
+        if !on, !windows.isEmpty { stack(around: windows) }
     }
 
-    func stack(around window: CGWindowID?) {
+    /// The next one on screen behind a window.
+    private static func window(below window: CGWindowID) -> CGWindowID? {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenBelowWindow, .excludeDesktopElements], window) as? [[String: Any]]
+        return list?.first?[kCGWindowNumber as String] as? CGWindowID
+    }
+
+    /// `windows`: the member windows from front to back, none for an empty group.
+    func stack(around windows: [CGWindowID]) {
         guard !dragging else { return }
-        memberNumber = window
+        memberNumber = windows.first
         gather()
         // Windows stay on their desktop when reordered; showing them anew puts them on the current one.
-        if !isShown { ([bar, backdrop] + cornerPanels).forEach { $0.orderOut(nil) } }
-        if let window {
-            backdrop.order(.below, relativeTo: Int(window))
-            if raised { bar.orderFrontRegardless() } else { bar.order(.above, relativeTo: Int(window)) }
+        if !isShown { ([bar, backdrop] + cornerPanels + dividerPanels).forEach { $0.orderOut(nil) } }
+        if let front = windows.first, let rear = windows.last {
+            // Not if it is there already: macOS may just be changing the order of two windows, and it would land between them.
+            if front == rear || Self.window(below: rear) != CGWindowID(backdrop.windowNumber) { backdrop.order(.below, relativeTo: Int(rear)) }
+            if raised { bar.orderFrontRegardless() } else { bar.order(.above, relativeTo: Int(front)) }
+            orderDivider(above: front)
         } else {
             backdrop.orderFrontRegardless()
             bar.orderFrontRegardless()

@@ -88,7 +88,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !explaining else { return }
         explaining = true
         defer { explaining = false }
-        NSApp.activate()
         let alert = NSAlert()
         alert.messageText = String(localized: "Let App Clan arrange the windows of \(member.name)?")
         if #available(macOS 27.3, *) {
@@ -99,7 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.addButton(withTitle: String(localized: "Ask for Permission"))
         alert.addButton(withTitle: String(localized: "Open Settings"))
         alert.addButton(withTitle: String(localized: "Later"))
-        switch alert.runModal() {
+        switch Dialog.run(alert) {
         case .alertFirstButtonReturn: AX.canControl([member.bundleID], ask: true)
         case .alertSecondButtonReturn: AX.openSettings()
         default: break
@@ -110,20 +109,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !explaining else { return }
         explaining = true
         defer { explaining = false }
-        NSApp.activate()
         let alert = NSAlert()
         alert.messageText = String(localized: "The window “\(clan.caption(member) ?? member.name)” is closed")
         alert.informativeText = String(localized: "Open that window again in \(member.name) and click the icon once more, or remove this icon from the group.")
         alert.addButton(withTitle: String(localized: "Later"))
         alert.addButton(withTitle: String(localized: "Remove Icon"))
-        if alert.runModal() == .alertSecondButtonReturn { clan.remove(member.id) }
+        if Dialog.run(alert) == .alertSecondButtonReturn { clan.remove(member.id) }
+        clan.focusMember()
     }
 
     private func explainOutside(_ clan: Clan, _ apps: [Member], _ windows: [Clan.FreeWindow]) {
         guard !explaining else { return }
         explaining = true
         defer { explaining = false }
-        NSApp.activate()
         let names = apps.map(\.name).joined(separator: ", ")
         var list = windows.prefix(6).map { "• \($0.app): \($0.label)" }
         if windows.count > 6 { list.append(String(localized: "• and \(windows.count - 6) more")) }
@@ -134,9 +132,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.addButton(withTitle: String(localized: "Got It"))
         alert.addButton(withTitle: String(localized: "Add These Windows to the Group"))
         alert.addButton(withTitle: String(localized: "Remove \(names) from the Group"))
-        let shown = clan.activeID
-        switch alert.runModal() {
+        switch Dialog.run(alert) {
         case .alertSecondButtonReturn:
+            let shown = clan.activeID
             // Some may have been closed or given an icon meanwhile.
             for w in windows where clan.freeWindows.contains(where: { $0.window == w.window }) { clan.add(window: w) }
             if let shown { clan.select(shown) }
@@ -175,20 +173,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func writeSnapshot(to path: String) {
         let clan = groups.all[0].clan, shell = Shell(clan: clan, groups: groups)
         shell.place(around: clan.targetFrame, occupied: false)
-        shell.stack(around: nil)
+        shell.stack(around: [])
         clan.previewMembers(["/System/Applications/Mail.app", "/System/Applications/Messages.app", "/System/Applications/Notes.app"])
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             // In a narrow window only the icons of the tabs are left.
-            for (side, width, title) in [(ListSide.left, 530.0, ""), (.top, 530, "-tabs"), (.top, 260, "-tabs-narrow")] {
+            // `shorter`: how much less than its place one window of two takes up, the first one if above zero.
+            for (side, width, title, stacked, shorter) in [
+                (ListSide.left, 530.0, "", nil as Bool?, 0.0), (.left, 530, "-two", false, 0), (.left, 530, "-two-stacked", true, 0),
+                (.left, 530, "-two-short", false, 5), (.left, 530, "-two-fixed", false, -120), (.left, 530, "-two-fixed-first", false, 120), (.left, 530, "-two-narrow", true, -90),
+                (.top, 530, "-tabs", nil, 0), (.top, 530, "-tabs-two", false, 0), (.top, 530, "-tabs-two-stacked", true, 0),
+                (.top, 530, "-tabs-two-fixed", false, 120), (.top, 260, "-tabs-narrow", nil, 0),
+            ] {
                 clan.setSide(side)
+                clan.previewPairs(stacked: stacked)
                 shell.place(around: clan.targetFrame, occupied: false)
                 for name in [NSAppearance.Name.aqua, .darkAqua] {
                     NSApp.appearance = NSAppearance(named: name)
                     var image = NSImage()
                     NSApp.appearance!.performAsCurrentDrawingAppearance {
-                        _ = shell.composedPreview(dark: false, windowWidth: width) // gives the views their size
+                        _ = shell.composedPreview(dark: false, windowWidth: width, stacked: stacked, shorter: shorter) // gives the views their size
                         RunLoop.main.run(until: Date() + 0.3)
-                        image = shell.composedPreview(dark: name == .darkAqua, windowWidth: width)
+                        image = shell.composedPreview(dark: name == .darkAqua, windowWidth: width, stacked: stacked, shorter: shorter)
                     }
                     let png = image.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) }?.representation(using: .png, properties: [:])
                     try? png?.write(to: URL(fileURLWithPath: path + title + (name == .aqua ? "-light.png" : "-dark.png")))

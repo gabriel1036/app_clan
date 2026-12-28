@@ -291,6 +291,102 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(WindowTitle.short("Inbox - Mail - Google Chrome - Work", app: "Google Chrome"), "Inbox - Mail")
         XCTAssertEqual(WindowTitle.short("Zalo", app: "Zalo"), "Zalo")
         XCTAssertEqual(WindowTitle.short("", app: "Zalo"), "")
+        // A size says nothing about a window, and is another one after every change.
+        XCTAssertEqual(WindowTitle.short("photo.png — 1920×1080", app: "Viewer"), "photo.png")
+        XCTAssertEqual(WindowTitle.short("me — -zsh — 101×61", app: "Terminal"), "-zsh")
+    }
+
+    func testIconsOfOneAppKeepTheirNames() {
+        var s = ClanState()
+        func add(_ key: String? = nil) { s.add(Member(bundleID: "com.apple.Terminal", name: "Terminal", path: "/", key: key, title: "me — -zsh — 101×61")) }
+        func names() -> [String] { s.members.map { $0.label(title: $0.title) } }
+        add(); s.add(Member(bundleID: "b", name: "B", path: "/"))
+        XCTAssertEqual(names(), ["Terminal", "B"])
+        add("2"); add("3")
+        XCTAssertEqual(names(), ["Terminal", "B", "Terminal 2", "Terminal 3"])
+        XCTAssertNil(s.members[0].number)
+        s.move("3", by: -3)
+        XCTAssertEqual(names(), ["Terminal 3", "Terminal", "B", "Terminal 2"])
+        s.remove("2")
+        XCTAssertEqual(names(), ["Terminal 3", "Terminal", "B"])
+        add("4") // the number is free again
+        XCTAssertEqual(names(), ["Terminal 3", "Terminal", "B", "Terminal 2"])
+        s.remove("com.apple.Terminal")
+        XCTAssertEqual(names(), ["Terminal 3", "B", "Terminal 2"])
+        s.remove("4")
+        XCTAssertEqual(names(), ["Terminal", "B"]) // the only one again
+        add("5")
+        XCTAssertEqual(names(), ["Terminal", "B", "Terminal 2"])
+        s.rename("5", to: "Server")
+        XCTAssertEqual(names(), ["Terminal", "B", "Server"])
+        s.rename("5", to: "")
+        XCTAssertEqual(names(), ["Terminal", "B", "Terminal 2"])
+    }
+
+    func testNameFromTheTitle() {
+        let code = Member(bundleID: "com.microsoft.VSCode", name: "Code", path: "/")
+        XCTAssertEqual(code.label(title: "main.swift — app_clan"), "app_clan")
+        XCTAssertEqual(code.label(title: "Code"), "Code")
+        XCTAssertEqual(code.label(title: nil), "Code")
+        XCTAssertNil(WindowTitle.telling("me — npm run dev — 101×61", app: "Terminal", bundleID: "com.apple.Terminal"))
+    }
+
+    func testIconsThatGoWithTheirWindow() {
+        var s = ClanState()
+        s.add(Member(bundleID: "a", name: "A", path: "/"))
+        s.add(Member(bundleID: "a", name: "A", path: "/", key: "2"))
+        s.add(Member(bundleID: "a", name: "A", path: "/", key: "3", automatic: true))
+        XCTAssertEqual(s.members.map { s.goesWithWindow($0.id) }, [false, false, true])
+        s.move("3", by: -2)
+        XCTAssertEqual(s.members.map(\.id), ["3", "a", "2"])
+        XCTAssertEqual(s.members.byHandFirst.map(\.id), ["a", "2", "3"])
+        s.move("3", by: 2)
+        s.rename("3", to: "Three") // still one that came by itself
+        s.rename("2", to: "Two")
+        s.setAddsWindows(true, of: "a")
+        XCTAssertEqual(s.members.map { s.goesWithWindow($0.id) }, [true, false, true])
+        XCTAssertFalse(s.goesWithWindow("none"))
+    }
+
+    func testIconForTheNextWindow() {
+        func group(_ app: String, _ titles: [String], automatic: Int) -> ClanState {
+            var s = ClanState()
+            for (i, t) in titles.enumerated() { s.add(Member(bundleID: app, name: "A", path: "/", key: i == 0 ? nil : "\(i + 1)", title: t, automatic: i == automatic)) }
+            return s
+        }
+        // What a terminal's title says may be the same by chance.
+        let t = group("com.apple.Terminal", ["me — -zsh — 78×37", "me — -zsh — 157×37"], automatic: 1)
+        XCTAssertEqual(t.iconForNextWindow(of: "com.apple.Terminal", title: "me — -zsh — 157×37", lastShown: "2"), "com.apple.Terminal")
+        var e = group("e", ["x — one", "y — two", "z — three"], automatic: 1)
+        XCTAssertEqual(e.iconForNextWindow(of: "e", title: "q — two", lastShown: "3"), "2")
+        XCTAssertEqual(e.iconForNextWindow(of: "e", title: "q — four", lastShown: "3"), "3")
+        XCTAssertEqual(e.iconForNextWindow(of: "e", title: "q — four", lastShown: "2"), "e")
+        XCTAssertEqual(e.iconForNextWindow(of: "e", title: nil, lastShown: nil), "e")
+        XCTAssertNil(e.iconForNextWindow(of: "none", title: "q — two", lastShown: "3"))
+        e.move("2", by: -1) // wherever it is in the list
+        XCTAssertEqual(e.iconForNextWindow(of: "e", title: "", lastShown: "2"), "e")
+    }
+
+    func testIconsOfAnEarlierVersion() throws {
+        let store = ClanStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("icons-\(UUID()).json"))
+        defer { try? store.delete() }
+        let old = """
+        {"growing":["t"],"members":[{"bundleID":"c","key":"9","name":"C","path":"/","customName":"CBT"},{"bundleID":"t","name":"T","path":"/","title":"me — 1×1"},
+        {"bundleID":"c","name":"C","path":"/"},{"bundleID":"t","key":"7","name":"T","path":"/","title":"me — 2×2"},{"bundleID":"t","key":"8","name":"T","path":"/","customName":"Mine"}]}
+        """
+        try Data(old.utf8).write(to: store.url)
+        let s = try XCTUnwrap(try store.load())
+        XCTAssertEqual(s.members.map(\.number), [2, nil, nil, 2, 3])
+        XCTAssertEqual(s.members.map(\.isAutomatic), [false, false, false, true, false])
+        try store.save(s)
+        XCTAssertEqual(try store.load(), s)
+        // The first one has gone since, and another one came: only that one has a number.
+        var later = s
+        later.remove("t"); later.remove("8")
+        later.add(Member(bundleID: "t", name: "T", path: "/", key: "10"))
+        XCTAssertEqual(later.members(of: "t").map(\.number), [nil, 2])
+        try store.save(later)
+        XCTAssertEqual(try store.load(), later)
     }
 
     func testMatchingWindowsByTitle() {
@@ -300,6 +396,10 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(WindowTitle.match(["x — a", "y — a"], to: ["y — a", "z — a"], app: app), [1, 0])
         XCTAssertEqual(WindowTitle.match(["a", "a", nil, ""], to: ["a", ""], app: app), [0, nil, nil, nil])
         XCTAssertEqual(WindowTitle.match(["x — a"], to: ["x — c"], app: app), [nil])
+        // The same window in another size goes before one with the same program in it.
+        XCTAssertEqual(WindowTitle.match(["me — zsh — 101×61", "src — zsh — 80×24"], to: ["src — zsh — 101×61", "me — zsh — 80×24"], app: "Terminal"), [1, 0])
+        XCTAssertEqual(WindowTitle.match(["80×24"], to: ["101×61"], app: "Terminal"), [nil])
+        XCTAssertEqual(WindowTitle.match(["a", "a"], to: ["a", "a"], app: app) { icon, window in icon != 0 || window != 0 }, [1, 0])
     }
 
     func testSeveralWindowsOfOneApp() throws {
@@ -498,5 +598,287 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(try store.load(), s)
         try Data("{".utf8).write(to: store.url)
         XCTAssertThrowsError(try store.load())
+    }
+
+    // MARK: Two members at once
+
+    private let area = CGRect(x: 100, y: 60, width: 1008, height: 700)
+
+    func testTwoWindowsShareTheArea() {
+        let f = Fitting(in: area, share: 0.5, stacked: false, room: screen)
+        XCTAssertEqual(f.first, CGRect(x: 100, y: 60, width: 500, height: 700))
+        XCTAssertEqual(f.second, CGRect(x: 608, y: 60, width: 500, height: 700))
+        XCTAssertEqual(Split.divider(in: area, after: f.first, before: f.second, stacked: false), CGRect(x: 600, y: 60, width: 8, height: 700))
+        let g = Fitting(in: area, share: 0.25, stacked: true, room: screen)
+        XCTAssertEqual(g.first, CGRect(x: 100, y: 60, width: 1008, height: 180)) // no less than that
+        XCTAssertEqual(g.second, CGRect(x: 100, y: 248, width: 1008, height: 512))
+        // Too small for two: both get the same.
+        let small = Fitting(in: CGRect(x: 0, y: 40, width: 208, height: 100), share: 0.9, stacked: false, room: screen)
+        XCTAssertEqual([small.first.width, small.second.width], [100, 100])
+    }
+
+    /// Asks two windows that take sizes within limits only. Returns how often they were asked.
+    private func settle(_ f: inout Fitting, _ one: (CGSize) -> CGSize, _ two: (CGSize) -> CGSize) -> Int {
+        for n in 1...10 { if !f.learn(one(f.first.size), two(f.second.size)) { return n } }
+        return .max
+    }
+
+    func testWindowThatCannotGetSmallKeepsItsSize() {
+        var f = Fitting(in: area, share: 0.3, stacked: false, room: screen)
+        XCTAssertLessThan(settle(&f, { CGSize(width: max($0.width, 640), height: $0.height) }, { $0 }), 4)
+        XCTAssertEqual(f.area, area)
+        XCTAssertEqual([f.first.width, f.second.width], [640, 360])
+        // Neither can: the area grows, and moves to stay on screen.
+        let right = CGRect(x: 500, y: 60, width: 1008, height: 700)
+        var g = Fitting(in: right, share: 0.5, stacked: false, room: screen)
+        XCTAssertLessThan(settle(&g, { CGSize(width: max($0.width, 640), height: $0.height) }, { CGSize(width: max($0.width, 560), height: $0.height) }), 5)
+        XCTAssertEqual([g.first.width, g.second.width], [640, 560])
+        XCTAssertEqual(g.area, CGRect(x: 1512 - 1208, y: 60, width: 1208, height: 700))
+        XCTAssertEqual(g.second.maxX, g.area.maxX)
+    }
+
+    func testWindowOfFixedSizeLeavesTheRestToTheOther() {
+        let fixed = CGSize(width: 230, height: 408)
+        var f = Fitting(in: area, share: 0.5, stacked: false, room: screen)
+        XCTAssertLessThan(settle(&f, { _ in fixed }, { $0 }), 4)
+        XCTAssertEqual([f.first.width, f.second.width], [230, 770])
+        XCTAssertEqual(f.area, area)
+        var g = Fitting(in: area, share: 0.5, stacked: false, room: screen)
+        XCTAssertLessThan(settle(&g, { $0 }, { _ in fixed }), 4)
+        XCTAssertEqual([g.first.width, g.second.width], [770, 230])
+        var both = Fitting(in: area, share: 0.5, stacked: false, room: screen)
+        XCTAssertLessThan(settle(&both, { _ in fixed }, { _ in fixed }), 4)
+        XCTAssertEqual(both.area, CGRect(x: 100, y: 60, width: 468, height: 700))
+    }
+
+    /// A terminal's window goes by whole lines and characters.
+    private func terminal(_ line: CGFloat, _ s: CGSize) -> CGSize {
+        CGSize(width: (s.width / 7).rounded() * 7, height: 40 + ((s.height - 40) / line).rounded(.down) * line)
+    }
+
+    func testBothEndWhereTheTerminalDoes() {
+        func check(_ one: (CGSize) -> CGSize, _ two: (CGSize) -> CGSize, _ ends: (CGFloat, CGFloat), stacked: Bool = false, line: UInt = #line) {
+            var f = Fitting(in: area, share: 0.5, stacked: stacked, room: screen)
+            XCTAssertLessThan(settle(&f, one, two), 5, line: line)
+            let a = one(f.first.size), b = two(f.second.size)
+            XCTAssertEqual(stacked ? [a.width, b.width] : [a.height, b.height], [ends.0, ends.1], line: line)
+            // The place itself stays the same, or the group would shrink a little every time.
+            XCTAssertEqual(f.area, area, line: line)
+            // What was found out holds wherever the group goes, for the same division.
+            let there = area.offsetBy(dx: 30, dy: 20)
+            var again = Fitting(in: there, share: 0.5, stacked: stacked, room: screen, known: f)
+            XCTAssertEqual([again.first, again.second], [f.first, f.second].map { $0.offsetBy(dx: 30, dy: 20) }, line: line)
+            XCTAssertEqual(settle(&again, one, two), 1, line: line)
+            XCTAssertEqual(Fitting(in: area, share: 0.6, stacked: stacked, room: screen, known: f).first.maxY, stacked ? 475 : 760, line: line)
+        }
+        let any = { (s: CGSize) in s }
+        check({ self.terminal(19, $0) }, any, (686, 686))
+        check(any, { self.terminal(19, $0) }, (686, 686))
+        check({ self.terminal(19, $0) }, { self.terminal(19, $0) }, (686, 686))
+        // Some never take the last point.
+        check({ self.terminal(19, $0) }, { CGSize(width: $0.width, height: $0.height - 1) }, (686, 685))
+        check(any, { CGSize(width: $0.width, height: $0.height - 1) }, (700, 699))
+        // Lines of two heights do not agree: each comes as near as it can.
+        check({ self.terminal(19, $0) }, { self.terminal(23, $0) }, (686, 684))
+        // Neither does a window that does not get as short, or has one size only.
+        check({ self.terminal(19, $0) }, { CGSize(width: $0.width, height: max($0.height, 695)) }, (686, 700))
+        check({ _ in CGSize(width: 230, height: 408) }, any, (408, 700))
+        check({ CGSize(width: ($0.width / 9).rounded(.down) * 9, height: $0.height) }, any, (1008, 1008), stacked: true)
+        check({ CGSize(width: ($0.width / 13).rounded(.down) * 13, height: $0.height) }, any, (1001, 1001), stacked: true)
+    }
+
+    func testWhatTheShorterWindowLeaves() {
+        let f = Fitting(in: area, share: 0.5, stacked: false, room: screen), g = Fitting(in: area, share: 0.5, stacked: true, room: screen)
+        XCTAssertNil(Split.rest(f.first, f.second, stacked: false))
+        XCTAssertNil(Split.rest(g.first, g.second, stacked: true))
+        func smaller(_ r: CGRect, _ w: CGFloat, _ h: CGFloat) -> CGRect { CGRect(x: r.minX, y: r.minY, width: r.width - w, height: r.height - h) }
+        XCTAssertEqual(Split.rest(smaller(f.first, 0, 4), f.second, stacked: false), CGRect(x: 100, y: 756, width: 500, height: 4))
+        XCTAssertEqual(Split.rest(f.first, smaller(f.second, 90, 300), stacked: false), CGRect(x: 608, y: 460, width: 410, height: 300))
+        XCTAssertEqual(Split.rest(smaller(g.first, 7, 0), g.second, stacked: true), CGRect(x: 1101, y: 60, width: 7, height: 346))
+        XCTAssertEqual(Split.rest(g.first, smaller(g.second, 7, 11), stacked: true), CGRect(x: 1101, y: 414, width: 7, height: 335))
+    }
+
+    func testTallWindowMakesBothTaller() {
+        let low = CGRect(x: 100, y: 500, width: 1008, height: 300)
+        var f = Fitting(in: low, share: 0.5, stacked: false, room: screen)
+        XCTAssertLessThan(settle(&f, { CGSize(width: $0.width, height: max($0.height, 480)) }, { $0 }), 4)
+        XCTAssertEqual(f.area, CGRect(x: 100, y: 453, width: 1008, height: 480))
+        XCTAssertEqual(f.second.height, 480)
+    }
+
+    func testPullingAnEdge() {
+        let f = Fitting(in: area, share: 0.5, stacked: false, room: screen)
+        func pull(_ first: Bool, _ change: (inout CGRect) -> Void) -> (area: CGRect, share: CGFloat) {
+            let old = first ? f.first : f.second
+            var now = old
+            change(&now)
+            return Split.pulled(area, first: first, from: old, to: now, stacked: false)
+        }
+        // The inner edge divides anew, from either side.
+        var r = pull(true) { $0.size.width += 100 }
+        XCTAssertEqual(r.area, area)
+        XCTAssertEqual(r.share, 0.6, accuracy: 0.001)
+        r = pull(false) { $0.origin.x += 100; $0.size.width -= 100 }
+        XCTAssertEqual(r.area, area)
+        XCTAssertEqual(r.share, 0.6, accuracy: 0.001)
+        // An outer edge is the group's; the other window keeps its size.
+        r = pull(true) { $0.origin.x -= 100; $0.size.width += 100 }
+        XCTAssertEqual(r.area, CGRect(x: 0, y: 60, width: 1108, height: 700))
+        XCTAssertEqual(Fitting(in: r.area, share: r.share, stacked: false, room: screen).second, f.second)
+        r = pull(false) { $0.size.width += 100; $0.size.height -= 50 }
+        XCTAssertEqual(r.area, CGRect(x: 100, y: 60, width: 1108, height: 650))
+        XCTAssertEqual(Fitting(in: r.area, share: r.share, stacked: false, room: screen).first.width, f.first.width)
+        // Pulled over the other one, which keeps the least.
+        r = pull(true) { $0.size.width += 5000 }
+        XCTAssertEqual(r.area, area)
+        XCTAssertEqual(Fitting(in: r.area, share: r.share, stacked: false, room: screen).second.width, Split.least)
+    }
+
+    func testWhatHappensToOneWindowHappensToBoth() {
+        let s = CGRect(x: 0, y: 33, width: 1512, height: 908), area = CGRect(x: 200, y: 100, width: 1008, height: 700), whole = Layout.window(in: s, .left)
+        let place = Split.Place(area: area, share: 0.5), f = Fitting(in: area, share: 0.5, stacked: false, room: s)
+        func follow(_ now: CGRect, first: Bool = true, _ from: Split.Place? = nil, byUser: Bool, zooming: Bool = false) -> Split.Place? {
+            let p = from ?? place, g = Fitting(in: p.area, share: p.share, stacked: false, room: s)
+            return Split.follow(now, from: first ? g.first : g.second, first: first, stacked: false, p, in: s, .left, byUser: byUser, zooming: zooming)
+        }
+        // Moved, by hand or by another app.
+        for byUser in [true, false] {
+            XCTAssertEqual(follow(f.second.offsetBy(dx: 40, dy: -20), first: false, byUser: byUser)?.area, area.offsetBy(dx: 40, dy: -20))
+        }
+        // Zoomed, and back with the next double click.
+        let zoomed = follow(s, byUser: false)
+        XCTAssertEqual(zoomed, Split.Place(area: whole, share: 0.5, beforeZoom: area))
+        XCTAssertEqual(follow(s, first: false, zoomed, byUser: false), place)
+        XCTAssertEqual(follow(s, zoomed, byUser: false, zooming: true), place)
+        // To the size of its content: only a double click tells that this is a zoom.
+        let content = CGRect(x: 200, y: 100, width: 640, height: 500)
+        XCTAssertEqual(follow(content, byUser: false, zooming: true)?.area, whole)
+        XCTAssertNil(follow(content, byUser: false))
+        // Tiled by macOS, from the menu or at the edge of the screen.
+        let half = CGRect(x: 0, y: 33, width: 756, height: 908)
+        for byUser in [true, false] {
+            XCTAssertEqual(follow(half, first: false, byUser: byUser)?.area, CGRect(x: 52, y: 33, width: 756, height: 908))
+        }
+        // Pulled at the inner edge.
+        var wider = f.first
+        wider.size.width += 100
+        XCTAssertEqual(follow(wider, byUser: true)?.share ?? 0, 0.6, accuracy: 0.001)
+        XCTAssertEqual(follow(wider, byUser: true)?.area, area)
+        XCTAssertNil(follow(wider, byUser: false))
+    }
+
+    func testDividerDroppedAnywhere() {
+        XCTAssertEqual(Split.share(at: CGPoint(x: 604, y: 0), in: area, stacked: false), 0.5)
+        XCTAssertEqual(Split.share(at: CGPoint(x: -900, y: 0), in: area, stacked: false), 0.18)
+        XCTAssertEqual(Split.share(at: CGPoint(x: 9000, y: 0), in: area, stacked: false), 0.82)
+        XCTAssertEqual(Split.share(at: CGPoint(x: 0, y: 410), in: area, stacked: true), 0.5)
+    }
+
+    func testRecognizesPlacesMacOSPutsWindowsIn() {
+        let s = CGRect(x: 0, y: 33, width: 1512, height: 949)
+        for w in [s, s.insetBy(dx: 8, dy: 8), CGRect(x: 0, y: 33, width: 756, height: 949), CGRect(x: 760, y: 41, width: 744, height: 933),
+                  CGRect(x: 756, y: 507, width: 756, height: 475), CGRect(x: 0, y: 33, width: 1512, height: 475)] { XCTAssertTrue(Split.isTiled(w, s), "\(w)") }
+        for w in [CGRect(x: 100, y: 33, width: 756, height: 949), CGRect(x: 0, y: 33, width: 1000, height: 949), CGRect(x: 400, y: 200, width: 700, height: 500)] {
+            XCTAssertFalse(Split.isTiled(w, s), "\(w)")
+        }
+    }
+
+    /// The list, with `+` between the two of a pair.
+    private func list(_ s: ClanState) -> String { s.blocks.map { $0.members.map(\.id).joined(separator: "+") }.joined(separator: " ") }
+    private func group(_ ids: String) -> ClanState {
+        var s = ClanState()
+        for id in ids { s.add(Member(bundleID: "\(id)", name: "\(id)", path: "/\(id).app")) }
+        return s
+    }
+
+    func testSeveralPairs() throws {
+        var s = group("abcdef")
+        s.show("a", beside: "a")
+        s.show("x", beside: "a")
+        s.show("a", beside: "x")
+        XCTAssertEqual(list(s), "a b c d e f")
+        // The one that was there already goes first, and the other one moves next to it.
+        s.show("e", beside: "b")
+        s.show("a", beside: "d")
+        XCTAssertEqual(list(s), "b+e c d+a f")
+        XCTAssertEqual(s.blocks.map(\.start), [0, 2, 3, 5])
+        XCTAssertEqual([s.pair(of: "b"), s.pair(of: "a"), s.pair(of: "c")].map { $0?.first }, ["b", "d", nil])
+        // Each has its own division.
+        s.changePair(of: "e") { $0.share = 0.7; $0.isStacked = true }
+        s.changePair(of: "c") { $0.share = 0.1 }
+        XCTAssertEqual(s.pair(of: "b")?.isStacked, true)
+        XCTAssertEqual(s.pair(of: "d"), Pair("d", "a"))
+        s.show("b", beside: "e") // they are already
+        XCTAssertEqual(s.pair(of: "b")?.share, 0.7)
+        XCTAssertEqual(try JSONDecoder().decode(ClanState.self, from: JSONEncoder().encode(s)), s)
+        s.changePair(of: "b") { $0.swap() }
+        XCTAssertEqual(list(s), "e+b c d+a f")
+        XCTAssertEqual(s.pair(of: "b")!.share, 0.3, accuracy: 0.001)
+        // Whoever gets another partner leaves the last one.
+        s.show("b", beside: "a")
+        XCTAssertEqual(list(s), "e c d a+b f")
+        s.show("c", beside: "e")
+        s.show("e", beside: "b")
+        XCTAssertEqual(list(s), "c d a b+e f")
+        s.show("d", beside: "f")
+        s.remove("c")
+        XCTAssertEqual(list(s), "a b+e f+d")
+        s.remove("e")
+        XCTAssertEqual(list(s), "a b f+d")
+        s.endPair(of: "a")
+        s.endPair(of: "d")
+        XCTAssertEqual(s, group("abfd"))
+    }
+
+    func testPairMovesAsOne() {
+        var s = group("abcdef")
+        s.show("c", beside: "b")
+        s.show("e", beside: "d")
+        XCTAssertEqual(list(s), "a b+c d+e f")
+        s.move("c", by: -1); XCTAssertEqual(list(s), "b+c a d+e f")
+        s.move("b", by: 2); XCTAssertEqual(list(s), "a d+e b+c f")
+        s.move("f", by: -1); XCTAssertEqual(list(s), "a d+e f b+c")
+        s.move("a", by: 9); XCTAssertEqual(list(s), "d+e f b+c a")
+        // A new icon does not come between two.
+        s.move("a", behind: "d"); XCTAssertEqual(list(s), "d+e a f b+c")
+        s.move("a", behind: "c"); XCTAssertEqual(list(s), "d+e f b+c a")
+        s.move("f", behind: "a"); XCTAssertEqual(list(s), "d+e b+c a f")
+        s.move("f", behind: "a"); XCTAssertEqual(list(s), "d+e b+c a f")
+    }
+
+    func testPairOfAnEarlierVersion() throws {
+        let store = ClanStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("pair-\(UUID()).json"))
+        defer { try? store.delete() }
+        func read(_ pair: String) throws -> ClanState {
+            let members = ["a", "b", "c"].map { #"{"bundleID":"\#($0)","name":"\#($0)","path":"/\#($0).app"}"# }.joined(separator: ",")
+            try Data(#"{"members":[\#(members)],"frame":[[1,2],[3,4]]\#(pair)}"#.utf8).write(to: store.url)
+            return try XCTUnwrap(store.load())
+        }
+        XCTAssertEqual(list(try read("")), "a b c")
+        var s = try read(#","pair":{"first":"c","second":"a","share":0.6,"stacked":true}"#)
+        XCTAssertEqual(list(s), "b c+a")
+        XCTAssertEqual(s.pair(of: "a")?.share, 0.6)
+        XCTAssertEqual(s.pair(of: "a")?.isStacked, true)
+        try store.save(s)
+        XCTAssertEqual(try store.load(), s)
+        s = try read(#","pair":{"first":"c","second":"gone","share":0.6}"#)
+        XCTAssertEqual(list(s), "a b c")
+        XCTAssertNil(s.pair(of: "c"))
+    }
+
+    func testDraggingBlocksAlongTheList() {
+        let single = Rearrangement([1, 1, 1, 1], moving: 1)
+        XCTAssertEqual([-1, 0.4, 0.6, 1.4, 1.6, 9].map { single.place(at: $0) }, [0, 0, 1, 1, 2, 3])
+        XCTAssertEqual(single.starts(to: 3), [0, 3, 1, 2])
+        // Past a pair at once, never between the two.
+        let past = Rearrangement([1, 2, 1], moving: 0)
+        XCTAssertEqual([0, 0.9, 1.1, 2.4, 2.6].map { past.place(at: $0) }, [0, 0, 1, 1, 2])
+        XCTAssertEqual(past.starts(to: 1), [2, 0, 3])
+        // A pair takes its two places along.
+        let pair = Rearrangement([1, 2, 1, 2], moving: 1)
+        XCTAssertEqual(pair.starts(to: 1), [0, 1, 3, 4])
+        XCTAssertEqual(pair.starts(to: 0), [2, 0, 3, 4])
+        XCTAssertEqual(pair.starts(to: 3), [0, 4, 1, 2])
+        XCTAssertEqual([0.4, 0.6, 1.4, 1.6, 2.9, 3.1].map { pair.place(at: $0) }, [0, 1, 1, 2, 2, 3])
     }
 }

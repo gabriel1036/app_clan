@@ -37,6 +37,13 @@ struct BarView: View {
         }
     }
 
+    /// The members one by one, and the two of a pair as one.
+    private func blocks<V: View>(@ViewBuilder _ view: @escaping (Block) -> V) -> some View {
+        ForEach(Array(clan.state.blocks.enumerated()), id: \.element.id) { i, block in
+            view(block).modifier(Movable(reorder: reorder, index: i, id: block.id))
+        }
+    }
+
     // MARK: Icons on the left
 
     private var column: some View {
@@ -73,14 +80,17 @@ struct BarView: View {
 
     private var icons: some View {
         VStack(spacing: MemberButton.spacing) {
-            ForEach(Array(clan.state.members.enumerated()), id: \.element.id) { i, m in
-                MemberButton(clan: clan, member: m, index: i).modifier(Movable(reorder: reorder, index: i, id: m.id))
+            blocks { block in
+                VStack(spacing: MemberButton.spacing) {
+                    ForEach(block.numbered, id: \.member.id) { MemberButton(clan: clan, member: $0.member, index: $0.index) }
+                }
+                .background { PairFrame(block: block, radius: 12).padding(.horizontal, 4) }
             }
         }
         .frame(maxWidth: .infinity)
         .overlay(alignment: .topTrailing) {
             // On the edge shared with the member window.
-            marker(CGSize(width: 4, height: 28), step: MemberButton.height + MemberButton.spacing, item: MemberButton.height).padding(.trailing, 3)
+            markers(CGSize(width: 4, height: 28), step: MemberButton.height + MemberButton.spacing, item: MemberButton.height).padding(.trailing, 3)
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { reorder.list = $0 }
         .padding(.top, 12)
@@ -125,27 +135,38 @@ struct BarView: View {
 
     private func tabs(_ metrics: TabRow) -> some View {
         HStack(spacing: TabRow.spacing) {
-            ForEach(Array(clan.state.members.enumerated()), id: \.element.id) { i, m in
-                TabButton(clan: clan, member: m, index: i, width: metrics.width, showsTitle: metrics.showsTitles)
-                    .modifier(Movable(reorder: reorder, index: i, id: m.id))
+            blocks { block in
+                HStack(spacing: TabRow.spacing) {
+                    ForEach(block.numbered, id: \.member.id) {
+                        TabButton(clan: clan, member: $0.member, index: $0.index, width: metrics.width, showsTitle: metrics.showsTitles)
+                    }
+                }
+                .background { PairFrame(block: block, radius: 8).frame(height: 28) }
             }
         }
         .overlay(alignment: .bottomLeading) {
-            marker(CGSize(width: metrics.showsTitles ? 28 : 18, height: 3), step: metrics.width + TabRow.spacing, item: metrics.width)
+            markers(CGSize(width: metrics.showsTitles ? 28 : 18, height: 3), step: metrics.width + TabRow.spacing, item: metrics.width)
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { reorder.list = $0 }
     }
 
-    /// Sits on the edge shared with the member window, points at the active member and slides
-    /// from one to the next.
-    @ViewBuilder private func marker(_ size: CGSize, step: CGFloat, item: CGFloat) -> some View {
-        if let i = clan.state.members.firstIndex(where: { $0.id == clan.activeID }) {
+    /// Sit on the edge shared with the member window, point at the active member and at the one shown
+    /// beside it, and slide from one to the next.
+    private func markers(_ size: CGSize, step: CGFloat, item: CGFloat) -> some View {
+        ZStack(alignment: .topLeading) {
+            marker(clan.mateID, size, step: step, item: item).opacity(0.4)
+            marker(clan.activeID, size, step: step, item: item)
+        }
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder private func marker(_ id: String?, _ size: CGSize, step: CGFloat, item: CGFloat) -> some View {
+        if let id, let i = clan.state.members.firstIndex(where: { $0.id == id }), let b = clan.state.blocks.firstIndex(where: { $0.contains(id) }) {
             let left = reorder.side == .left, start = CGFloat(i) * step + (item - (left ? size.height : size.width)) / 2
             Capsule().fill(clan.state.accent).frame(width: size.width, height: size.height)
                 .offset(x: left ? 0 : start, y: left ? start : 0)
-                .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: clan.activeID)
-                .modifier(Shift(by: reorder.shift(i, id: clan.activeID ?? ""), side: reorder.side, instant: reorder.held && reorder.id == clan.activeID))
-                .allowsHitTesting(false)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: id)
+                .modifier(Shift(by: reorder.shift(b, id: clan.state.blocks[b].id), side: reorder.side, instant: reorder.held && reorder.id == clan.state.blocks[b].id))
         }
     }
 }
@@ -220,7 +241,20 @@ private struct Reveal: ViewModifier {
     }
 }
 
-/// An icon or tab that follows the mouse, or makes room for the one that does.
+private extension Block {
+    /// With their places in the whole list.
+    var numbered: [(index: Int, member: Member)] { members.enumerated().map { (start + $0, $1) } }
+}
+
+/// Holds the icons or tabs of a pair together.
+private struct PairFrame: View {
+    let block: Block, radius: CGFloat
+    var body: some View {
+        if block.members.count > 1 { RoundedRectangle(cornerRadius: radius, style: .continuous).fill(.primary.opacity(0.12)) }
+    }
+}
+
+/// An icon or tab, or a pair of them, that follows the mouse, or makes room for the one that does.
 private struct Movable: ViewModifier {
     @ObservedObject var reorder: Reorder
     let index: Int, id: String
@@ -252,6 +286,11 @@ private struct AllowButton<Label: View>: View {
     }
 }
 
+private extension Member {
+    /// Where to shorten a name there is no room for: of "Terminal 2" the end counts.
+    func cut(_ label: String) -> Text.TruncationMode { number != nil && label == numberedName ? .middle : .tail }
+}
+
 struct MemberButton: View {
     @ObservedObject var clan: Clan
     let member: Member
@@ -265,8 +304,9 @@ struct MemberButton: View {
                 Image(nsImage: NSWorkspace.shared.icon(forFile: member.path))
                     .resizable().frame(width: Self.icon, height: Self.icon)
                 if let caption {
-                    Text(caption).font(.system(size: 10)).lineLimit(1).truncationMode(.tail)
-                        .foregroundStyle(member.id == clan.activeID ? .primary : .secondary)
+                    let cut = member.cut(caption)
+                    Text(caption).font(.system(size: 10)).lineLimit(1).minimumScaleFactor(cut == .middle ? 0.85 : 1).truncationMode(cut)
+                        .foregroundStyle([clan.activeID, clan.mateID].contains(member.id) ? .primary : .secondary)
                         .padding(.horizontal, 4)
                 }
             }
@@ -296,15 +336,16 @@ private struct TabButton: View {
     private static let close: CGFloat = 16
 
     var body: some View {
-        let active = member.id == clan.activeID, badge = clan.badges[member.id]
+        let active = member.id == clan.activeID, shown = active || member.id == clan.mateID, badge = clan.badges[member.id]
         Button { clan.select(member.id) } label: {
             HStack(spacing: 6) {
                 Image(nsImage: NSWorkspace.shared.icon(forFile: member.path))
                     .resizable().frame(width: 18, height: 18)
                     .overlay(alignment: .bottomTrailing) { if clan.lockedIDs.contains(member.id) { Lock(size: 6).offset(x: 4, y: 3) } }
                 if showsTitle {
-                    Text(verbatim: clan.tabTitle(member)).font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
-                        .foregroundStyle(active ? .primary : .secondary)
+                    let title = clan.tabTitle(member)
+                    Text(verbatim: title).font(.system(size: 12)).lineLimit(1).truncationMode(member.cut(title))
+                        .foregroundStyle(shown ? .primary : .secondary)
                     Spacer(minLength: 0)
                     if pointer.inside { Color.clear.frame(width: Self.close, height: 1) } else if let badge { Badge(text: badge, size: 10) }
                 }
@@ -312,7 +353,7 @@ private struct TabButton: View {
             .padding(.leading, showsTitle ? 8 : 0).padding(.trailing, showsTitle ? 6 : 0)
             .frame(width: width, height: 28)
             .overlay(alignment: .topTrailing) { if !showsTitle, let badge { Badge(text: badge, size: 8) } }
-            .background(.primary.opacity(active ? 0.1 : pointer.inside ? 0.05 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(.primary.opacity(active ? 0.1 : shown || pointer.inside ? 0.05 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .opacity(clan.runningIDs.contains(member.id) ? 1 : 0.5)
             .frame(height: ListSide.top.thickness)
             .contentShape(Rectangle())
@@ -357,21 +398,29 @@ private struct MemberActions: ViewModifier {
     @ObservedObject private var hotKeys = HotKeys.shared
     private var fullName: String {
         let window = (clan.titles[member.id] ?? member.title).flatMap { $0.isEmpty || $0 == member.name ? nil : $0 }
-        let own = [member.customName, member.name].compactMap { $0 }.joined(separator: " – ")
+        let own = member.customName.map { "\($0) – \(member.name)" } ?? member.numberedName
         return window.map { "\(own): \($0)" } ?? own
+    }
+
+    /// Names the one it is paired with.
+    private var beside: String? {
+        let id = clan.state.pair(of: member.id)?.other(than: member.id)
+        return clan.state.members.first { $0.id == id }.map { String(localized: "Side by side with \(clan.caption($0) ?? $0.name)") }
     }
 
     func body(content: Content) -> some View {
         let left = clan.state.side == .left
         content
-        .help([fullName, hotKeys.keys[.app(index)]?.label].compactMap { $0 }.joined(separator: "  "))
+        .help([[fullName, hotKeys.keys[.app(index)]?.label].compactMap { $0 }.joined(separator: "  "), beside].compactMap { $0 }.joined(separator: "\n"))
         .accessibilityLabel(fullName)
+        .accessibilityValue(beside ?? "")
         // Dragging is out of reach for VoiceOver.
         .accessibilityAction(named: left ? Text("Move Up") : Text("Move Left")) { clan.move(member.id, by: -1) }
         .accessibilityAction(named: left ? Text("Move Down") : Text("Move Right")) { clan.move(member.id, by: 1) }
         .contextMenu {
-            Button("Rename…") { RunLoop.main.perform(rename) }
+            Button("Rename…") { RunLoop.main.soon(rename) }
             Divider()
+            sideBySide
             let more = clan.freeWindows.filter { $0.bundleID == member.bundleID }
             if !more.isEmpty {
                 Menu("Add Another Window") {
@@ -381,14 +430,42 @@ private struct MemberActions: ViewModifier {
             Toggle("Add New Windows Automatically", isOn: Binding(get: { clan.addsWindows(member) }, set: { clan.setAddsWindows($0, member) }))
             Divider()
             Button("Remove from Group") { clan.remove(member.id) }
-            Button("Quit \(member.name)") { clan.app(member.id)?.terminate() }
+            Button("Close Window") { clan.closeWindow(of: member.id) }
+                .disabled(!clan.runningIDs.contains(member.id) || clan.lockedIDs.contains(member.id))
         }
     }
 }
 
 private extension MemberActions {
+    @ViewBuilder var sideBySide: some View {
+        let pair = clan.state.pair(of: member.id), others = clan.state.members.filter { $0.id != member.id && pair?.other(than: $0.id) == nil }
+        if let pair {
+            Button("Show Alone") { clan.endPair(keeping: member.id) }
+            Button("Swap Places") { clan.swapPair(of: member.id) }
+            Toggle("One Above the Other", isOn: Binding(get: { pair.isStacked }, set: { clan.stackPair(of: member.id, $0) }))
+        } else if let active = others.first(where: { $0.id == clan.activeID }), clan.state.pair(of: active.id) == nil {
+            Button("Show Beside \(clan.caption(active) ?? active.name)") { clan.show(member.id, beside: active.id) }
+        }
+        if !others.isEmpty {
+            let paired = others.filter { clan.state.pair(of: $0.id) != nil }
+            Menu("Show Side by Side With") {
+                choices(others.filter { clan.state.pair(of: $0.id) == nil })
+                // Theirs ends then.
+                if !paired.isEmpty { Section("In Another Pair") { choices(paired) } }
+            }
+            Divider()
+        } else if pair != nil { Divider() }
+    }
+
+    func choices(_ members: [Member]) -> some View {
+        ForEach(members) { m in Button(clan.caption(m) ?? m.name) { clan.show(m.id, beside: member.id) } }
+    }
+
     func rename() {
-        let name = askName(member.customName, instead: (clan.titles[member.id] ?? member.title).map { WindowTitle.short($0, app: member.name) } ?? member.name,
+        var unnamed = clan.state
+        unnamed.rename(member.id, to: "")
+        let instead = unnamed.members.first { $0.id == member.id }?.label(title: clan.titles[member.id] ?? member.title) ?? member.name
+        let name = askName(member.customName, instead: instead,
                            title: String(localized: "Name for \(clan.caption(member) ?? member.name)"),
                            info: String(localized: "The name appears in the list. Leave it empty to use the automatic name again."),
                            icon: NSWorkspace.shared.icon(forFile: member.path))
@@ -398,7 +475,6 @@ private extension MemberActions {
 
 /// nil when the user cancels. `instead`: what is used when the name is left empty.
 private func askName(_ name: String?, instead: String, title: String, info: String, icon: NSImage?) -> String? {
-    NSApp.activate()
     let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
     field.stringValue = name ?? ""
     field.placeholderString = instead
@@ -410,7 +486,7 @@ private func askName(_ name: String?, instead: String, title: String, info: Stri
     alert.addButton(withTitle: String(localized: "Save"))
     alert.addButton(withTitle: String(localized: "Cancel"))
     alert.window.initialFirstResponder = field
-    return alert.runModal() == .alertFirstButtonReturn ? field.stringValue : nil
+    return Dialog.run(alert) == .alertFirstButtonReturn ? field.stringValue : nil
 }
 
 extension ClanState {
@@ -545,7 +621,7 @@ private struct MoreMenu: View {
     }
 
     /// After the menu is done: closing takes away the view the menu belongs to.
-    private func later(_ action: @escaping () -> Void) { RunLoop.main.perform(action) }
+    private func later(_ action: @escaping () -> Void) { RunLoop.main.soon(action) }
 
     private func rename() {
         var unnamed = clan.state
@@ -558,13 +634,12 @@ private struct MoreMenu: View {
 
     private func confirmDelete(_ g: Group) {
         if !g.clan.state.members.isEmpty {
-            NSApp.activate()
             let alert = NSAlert()
             alert.messageText = String(localized: "Delete the group “\(g.clan.state.title)”?")
             alert.informativeText = String(localized: "The apps stay on your Mac and are shown again. Only this group’s list is deleted. This cannot be undone.")
             alert.addButton(withTitle: String(localized: "Delete Group")).hasDestructiveAction = true
             alert.addButton(withTitle: String(localized: "Cancel"))
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            guard Dialog.run(alert) == .alertFirstButtonReturn else { return }
         }
         groups.delete(g)
     }

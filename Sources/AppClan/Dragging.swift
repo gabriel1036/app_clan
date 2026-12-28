@@ -32,6 +32,23 @@ final class WindowFollower {
         ended()
     }
 
+    /// Calls `act` once macOS has let go of a window the user has just released. One released at the edge of a
+    /// display is tiled, which begins only after a moment and takes another one.
+    static func whenAtRest(_ number: CGWindowID, _ act: @escaping () -> Void) {
+        let mouse = NSEvent.mouseLocation
+        let atEdge = NSScreen.screens.contains { $0.frame.insetBy(dx: -1, dy: -1).contains(mouse) && !$0.frame.insetBy(dx: 24, dy: 24).contains(mouse) }
+        let ticks = atEdge ? 3 : 1 // tenths of a second it has to lie still
+        var last = frame(of: number), still = 0, all = 0
+        Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { t in
+            let now = frame(of: number)
+            still = now == last ? still + 1 : 0
+            (last, all) = (now, all + 1)
+            guard still >= ticks || all > 15 else { return }
+            t.invalidate()
+            act()
+        }
+    }
+
     static func info(of number: CGWindowID) -> [String: Any]? {
         var id = UnsafeRawPointer(bitPattern: UInt(number))
         guard let ids = CFArrayCreate(nil, &id, 1, nil) else { return nil }
@@ -44,7 +61,7 @@ final class WindowFollower {
 }
 
 /// Stands for the group while the user drags it by the list: a picture of the list on a plain
-/// frame with the member's icon, or with what an empty group shows there.
+/// frame with the icon of each member shown, or with what an empty group shows there.
 ///
 /// Moving the group's own windows would not do. macOS shows a window on one display only and hands
 /// it over once the larger part is on the other, so between two displays the group would be cut off
@@ -58,7 +75,7 @@ final class DragFrame {
     private var sheets: [(window: NSPanel, picture: CALayer)] = []
 
     /// `frame` holds the whole group, in AppKit coordinates; `list` and `content` are placed within it.
-    init(_ frame: NSRect, list: (image: CGImage?, frame: NSRect), content: (image: Any?, frame: NSRect), level: NSWindow.Level) {
+    init(_ frame: NSRect, list: (image: CGImage?, frame: NSRect), content: [(image: Any?, frame: NSRect)], level: NSWindow.Level) {
         var color = CGColor.clear
         NSApp.effectiveAppearance.performAsCurrentDrawingAppearance { color = ShellStyle.color.cgColor }
         for screen in NSScreen.screens {
@@ -86,8 +103,8 @@ final class DragFrame {
         CATransaction.flush() // on screen with the next refresh, before the group itself goes
     }
 
-    private static func picture(_ size: CGSize, color: CGColor, list: (image: CGImage?, frame: NSRect), content: (image: Any?, frame: NSRect)) -> CALayer {
-        let all = CALayer(), bar = CALayer(), image = CALayer()
+    private static func picture(_ size: CGSize, color: CGColor, list: (image: CGImage?, frame: NSRect), content: [(image: Any?, frame: NSRect)]) -> CALayer {
+        let all = CALayer(), bar = CALayer()
         all.anchorPoint = .zero
         all.bounds = CGRect(origin: .zero, size: size)
         all.backgroundColor = color
@@ -99,11 +116,14 @@ final class DragFrame {
         bar.frame = list.frame
         bar.contents = list.image
         bar.minificationFilter = .trilinear // sharp enough on a display with fewer pixels
-        image.frame = content.frame
-        image.contents = content.image
-        image.minificationFilter = .trilinear
         all.addSublayer(bar)
-        all.addSublayer(image)
+        for c in content {
+            let image = CALayer()
+            image.frame = c.frame
+            image.contents = c.image
+            image.minificationFilter = .trilinear
+            all.addSublayer(image)
+        }
         return all
     }
 

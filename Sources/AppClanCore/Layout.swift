@@ -27,6 +27,26 @@ public struct TabRow: Equatable {
     }
 }
 
+/// One of several blocks of icons on its way to another place among them. Lengths and starts count icons.
+public struct Rearrangement {
+    public let lengths: [Int], moved: Int
+    public init(_ lengths: [Int], moving i: Int) { (self.lengths, moved) = (lengths, i) }
+
+    /// Where each block, in the order they had so far, starts once the moved one is at place `to`.
+    public func starts(to: Int) -> [Int] {
+        var order = Array(lengths.indices), starts = lengths, next = 0
+        order.insert(order.remove(at: moved), at: to)
+        for i in order { starts[i] = next; next += lengths[i] }
+        return starts
+    }
+
+    /// The place nearest to where the moved block is when it starts at `x`.
+    public func place(at x: CGFloat) -> Int {
+        func distance(_ to: Int) -> CGFloat { abs(CGFloat(starts(to: to)[moved]) - x) }
+        return lengths.indices.min { distance($0) < distance($1) } ?? moved
+    }
+}
+
 /// Geometry in Accessibility coordinates: origin at the primary screen's top-left, y grows down.
 ///
 /// The app list lies along one side of the member window and is as long as that side, so the group's

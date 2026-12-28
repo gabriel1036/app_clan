@@ -98,7 +98,7 @@ final class Groups: ObservableObject {
     func show(_ g: Group) {
         open(g)
         lastUsed = g
-        if let id = g.clan.activeID { g.clan.select(id) } else { g.shell?.stack(around: nil); g.shell?.focus() }
+        if let id = g.clan.activeID { g.clan.select(id) } else { g.shell?.stack(around: []); g.shell?.focus() }
     }
 
     /// Goes to one app or window, in whichever group it is.
@@ -150,6 +150,8 @@ final class Groups: ObservableObject {
         let clan = g.clan, shell = Shell(clan: clan, groups: self)
         g.shell = shell
         clan.placeShell = { [weak shell] in shell?.place(around: $0, occupied: $1, animated: $2) }
+        clan.placeDivider = { [weak shell] in shell?.divide($0) }
+        clan.sinkDivider = { [weak shell] in shell?.sinkDivider() }
         clan.cover = { [weak shell] in shell?.cover($0) }
         clan.stackShell = { [weak shell] in shell?.stack(around: $0) }
         clan.raiseShell = { [weak shell] in shell?.raise($0, around: $1) }
@@ -158,7 +160,7 @@ final class Groups: ObservableObject {
         clan.focusShell = { [weak shell] in shell?.focus() }
         clan.shellIsStacked = { [weak shell] in shell?.isStacked(around: $0, order: $1) ?? true }
         shell.place(around: clan.targetFrame, occupied: false)
-        shell.stack(around: nil)
+        shell.stack(around: [])
         clan.setClosed(false)
         clan.start()
         if UserDefaults.standard.bool(forKey: Preference.opensApps) { clan.openAll() }
@@ -171,6 +173,7 @@ final class Groups: ObservableObject {
         clan.stop()
         (clan.placeShell, clan.cover, clan.stackShell, clan.shellIsStacked) = (nil, nil, nil, nil)
         (clan.raiseShell, clan.focusShell, clan.concealShell, clan.verifyShell) = (nil, nil, nil, nil)
+        (clan.placeDivider, clan.sinkDivider) = (nil, nil)
         shell.close()
         g.shell = nil
     }

@@ -125,6 +125,22 @@ enum AX {
         return AXUIElementCopyAttributeValue(w, kAXRoleAttribute as CFString, &v) == .invalidUIElement
     }
 
+    enum Closing { case closed, asks, noButton }
+    /// Closes a window as its red button does, which leaves the app and its other windows alone. `asks`: it is still
+    /// there after a moment, as with unsaved work.
+    static func close(_ w: AXUIElement, _ pid: pid_t) -> Closing {
+        guard let button = element(w, kAXCloseButtonAttribute) else { return isGone(w) ? .closed : .noButton }
+        let listed = isListed(w, pid)
+        AXUIElementPerformAction(button, kAXPressAction as CFString)
+        for _ in 0..<12 {
+            // An app too busy to answer has not closed it.
+            let all = get(app(pid), kAXWindowsAttribute) as? [AXUIElement]
+            if isGone(w) || listed && all?.contains(w) == false { return .closed }
+            usleep(50_000)
+        }
+        return .asks
+    }
+
     /// Whether the app still lists the window. Windows on another desktop are not listed.
     static func isListed(_ w: AXUIElement, _ pid: pid_t) -> Bool {
         (get(app(pid), kAXWindowsAttribute) as? [AXUIElement] ?? []).contains(w)
@@ -177,7 +193,12 @@ final class WindowObserver {
         (self.handler, self.titleChanged) = (handler, titleChanged)
         let callback: AXObserverCallback = { _, _, name, ref in
             let me = Unmanaged<WindowObserver>.fromOpaque(ref!).takeUnretainedValue()
-            if name as String == kAXTitleChangedNotification { me.titleChanged?() } else { me.handler() }
+            switch name as String {
+            case kAXTitleChangedNotification: me.titleChanged?()
+            // The app may be about to put another window in its place.
+            case kAXUIElementDestroyedNotification: DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak me] in me?.handler() }
+            default: me.handler()
+            }
         }
         guard AXObserverCreate(pid, callback, &observer) == .success, let observer else { return nil }
         let me = Unmanaged.passUnretained(self).toOpaque()
@@ -187,6 +208,12 @@ final class WindowObserver {
         }
         if titleChanged != nil { AXObserverAddNotification(observer, AX.app(pid), kAXTitleChangedNotification as CFString, me) }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+    }
+
+    /// Tells when this window is closed, too. Unless it is the main one, nothing else about the app changes then.
+    func watchClosing(of window: AXUIElement) {
+        guard let observer else { return }
+        AXObserverAddNotification(observer, window, kAXUIElementDestroyedNotification as CFString, Unmanaged.passUnretained(self).toOpaque())
     }
 
     deinit {

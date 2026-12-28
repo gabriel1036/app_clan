@@ -21,6 +21,20 @@ enum Desktop {
         dlsym(UnsafeMutableRawPointer(bitPattern: -2), name).map { unsafeBitCast($0, to: type) } // RTLD_DEFAULT
     }
 
+    /// The screen is locked, or another user has it.
+    static var isLocked: Bool {
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any] ?? [:]
+        return session["CGSSessionScreenIsLocked"] as? Bool == true || session[kCGSessionOnConsoleKey] as? Bool == false
+    }
+
+    /// Lets App Clan set the mouse pointer over its own panels although a member app is the active one.
+    static func allowCursor() { _ = background }
+    private static let background: Void = {
+        typealias Property = @convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32
+        guard let connection, let set = find("CGSSetConnectionProperty", Property.self) else { return }
+        _ = set(connection(), connection(), "SetsCursorInBackground" as CFString, kCFBooleanTrue)
+    }()
+
     /// nil when unknown, or when the window is on several desktops at once.
     static func of(_ window: Int) -> Int? {
         let ids = all(window)
@@ -37,6 +51,17 @@ enum Desktop {
         guard let connection, let displays,
               let all = displays(connection())?.takeRetainedValue() as? [[String: Any]] else { return [] }
         return all.compactMap { ($0["Current Space"] as? [String: Any])?["ManagedSpaceID"] as? Int }
+    }
+
+    /// Whether an app has windows on a desktop that does not show now. Accessibility does not list those.
+    static func hasWindowsElsewhere(_ pid: pid_t) -> Bool {
+        let now = Set(showing), list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.contains { w in
+            guard w[kCGWindowOwnerPID as String] as? pid_t == pid, w[kCGWindowLayer as String] as? Int == 0,
+                  let number = w[kCGWindowNumber as String] as? Int else { return false }
+            let on = all(number) // none for a closed window
+            return !on.isEmpty && now.isDisjoint(with: on)
+        }
     }
 
     /// Puts a window of ours where AppKit believes it is (Accessibility coordinates). AppKit itself

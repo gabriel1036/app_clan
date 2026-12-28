@@ -2,8 +2,8 @@ import AppClanCore
 import Combine
 import SwiftUI
 
-/// Moves an icon or tab within the app list. It lifts when held for a moment or as soon as it is dragged.
-/// A drag from anywhere else in the list moves the group, see `ShellPanel`.
+/// Moves an icon or tab within the app list; the two of a pair move as one block. It lifts when held for a
+/// moment or as soon as it is dragged. A drag from anywhere else in the list moves the group, see `ShellPanel`.
 ///
 /// Points are in the list's view, from its top left corner. Everything else is measured along the
 /// list: downwards for a column of icons, to the right for a row of tabs.
@@ -23,7 +23,7 @@ final class Reorder: ObservableObject {
     private func along(_ p: CGPoint) -> CGFloat { side == .left ? p.y : p.x }
     private func extent(_ r: CGRect) -> (start: CGFloat, end: CGFloat) { side == .left ? (r.minY, r.maxY) : (r.minX, r.maxX) }
 
-    /// The icon off its place: held, or on its way back into the list.
+    /// The block off its place: held, or on its way back into the list.
     @Published private(set) var id: String?
     /// The mouse has it.
     @Published private(set) var held = false
@@ -41,6 +41,10 @@ final class Reorder: ObservableObject {
     private let clan: Clan
     private var scrolling: Timer?
     private var from = 0
+    /// The blocks as they are, with the one at `from` on its way.
+    private var order: Rearrangement { Rearrangement(clan.state.blocks.map(\.members.count), moving: from) }
+    /// Where the block at `from` starts in the list while it has place `to`.
+    private func offset(at to: Int) -> CGFloat { CGFloat(order.starts(to: to)[from]) * step }
     private var grip: CGFloat = 0
     private var pointer: CGFloat = 0
     private var drops = 0
@@ -59,14 +63,15 @@ final class Reorder: ObservableObject {
     /// True when there is an icon to hold at `p`.
     func lift(at p: CGPoint) -> Bool {
         let hit = side == .left ? list.insetBy(dx: 0, dy: -Self.margin) : list.insetBy(dx: -Self.margin, dy: 0)
-        guard clan.state.members.count > 1, hit.contains(p), visible.contains(p) else { return false }
-        let at = along(p) - extent(list).start
-        let i = min(max(Int(at / step), 0), clan.state.members.count - 1)
+        let blocks = clan.state.blocks
+        guard blocks.count > 1, hit.contains(p), visible.contains(p) else { return false }
+        let at = along(p) - extent(list).start, icon = Int(at / step)
+        let i = blocks.lastIndex { $0.start <= icon } ?? 0
         drops += 1
         still = true
         (from, target, pointer, distance) = (i, i, along(p), 0)
-        grip = at - CGFloat(i) * step
-        id = clan.state.members[i].id
+        grip = at - offset(at: i)
+        id = blocks[i].id
         withAnimation(Self.animation) { held = true }
         scrolling?.invalidate()
         // Time for one icon to scroll past; a new scroll during the last one gets lost.
@@ -101,9 +106,11 @@ final class Reorder: ObservableObject {
 
     /// Keeps the icon under the mouse, also when the list scrolls beneath it.
     private func follow() {
-        let last = CGFloat(clan.state.members.count - 1) * step, start = CGFloat(from) * step
+        let order = order
+        guard order.lengths.indices.contains(from) else { return } // the list has become shorter
+        let start = offset(at: from), last = offset(at: order.lengths.count - 1)
         distance = min(max(pointer - grip - extent(list).start, 0), last) - start
-        let place = Int(((start + distance) / step).rounded())
+        let place = order.place(at: (start + distance) / step)
         if place != target { withAnimation(Self.animation) { target = place } }
     }
 
@@ -112,14 +119,14 @@ final class Reorder: ObservableObject {
         guard held, let id else { return }
         scrolling?.invalidate()
         // The list may have changed meanwhile.
-        let there = clan.state.members.indices.contains(from) && clan.state.members[from].id == id
-        let moved = cancelled || !there ? 0 : target - from
+        let blocks = clan.state.blocks, there = blocks.indices.contains(from) && blocks[from].id == id && blocks.indices.contains(target)
+        let moved = cancelled || !there ? 0 : target - from, by = moved == 0 ? 0 : offset(at: target) - offset(at: from)
         // Everything is drawn where it already is, now as the list's own order.
         var unanimated = Transaction()
         unanimated.disablesAnimations = true
         withTransaction(unanimated) {
             if moved != 0 { clan.move(id, by: moved) }
-            distance -= CGFloat(moved) * step
+            distance -= by
             from += moved
             target = from
         }
@@ -133,13 +140,12 @@ final class Reorder: ObservableObject {
         }
     }
 
-    /// How far the icon at `index` is drawn from its place, to follow the mouse or to make room.
+    /// How far a block is drawn from its place, to follow the mouse or to make room.
     func shift(_ index: Int, id: String) -> CGFloat {
         if id == self.id { return distance }
-        guard self.id != nil, target != from else { return 0 }
-        if index > from, index <= target { return -step }
-        if index < from, index >= target { return step }
-        return 0
+        let order = order, all = order.lengths.indices
+        guard self.id != nil, target != from, all.contains(index), all.contains(from), all.contains(target) else { return 0 }
+        return CGFloat(order.starts(to: target)[index] - order.starts(to: from)[index]) * step
     }
 
     static var animation: Animation? { Shell.calm ? nil : .snappy(duration: 0.22) }

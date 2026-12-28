@@ -10,7 +10,16 @@
 "Rename…" = "Đổi tên…";
 "Add Another Window" = "Thêm cửa sổ khác";
 "Remove from Group" = "Bỏ khỏi nhóm";
-"Quit %@" = "Thoát %@";
+"Show Beside %@" = "Hiện cạnh %@";
+"Show Side by Side With" = "Hiện cạnh nhau với";
+"Show Alone" = "Hiện một mình";
+"Swap Places" = "Đổi chỗ cho nhau";
+"One Above the Other" = "Xếp trên dưới";
+"In Another Pair" = "Đang ghép với ứng dụng khác";
+"Side by side with %@" = "Hiện cạnh %@";
+"Divider" = "Thanh chia";
+"Drag to change how the two share the room, double-click for equal halves" = "Kéo để chia lại chỗ, bấm đúp để chia đều";
+"Close Window" = "Đóng cửa sổ";
 "Name for %@" = "Đặt tên cho %@";
 "The name appears in the list. Leave it empty to use the automatic name again." = "Tên hiện trong danh sách. Để trống để dùng lại tên tự động.";
 "Save" = "Lưu";

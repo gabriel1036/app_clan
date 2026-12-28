@@ -27,6 +27,7 @@ final class MissionStrip {
         panel.level = .screenSaver // above Mission Control
         panel.collectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications, .stationary, .ignoresCycle]
         panel.hidesOnDeactivate = false
+        panel.worksWhenModal = true
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.animationBehavior = .none
@@ -104,7 +105,7 @@ private struct StripView: View, Equatable {
                         .background { if m.id == activeID { RoundedRectangle(cornerRadius: 6).fill(accent.opacity(0.6)).padding(-2) } }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(m.customName ?? m.name)
+                .accessibilityLabel(m.customName ?? m.numberedName)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
