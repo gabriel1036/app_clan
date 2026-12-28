@@ -130,7 +130,7 @@ struct ShortcutSettings: View {
 
     var body: some View {
         Form {
-            Section { row(.next); row(.previous) }
+            Section { row(.next); row(.previous); row(.search) }
             Section { ForEach(0..<9, id: \.self) { row(.app($0)) } }
             HStack {
                 Note("Shortcuts go to the group used last, on the desktop you are looking at.")
@@ -183,6 +183,7 @@ private extension Shortcuts.Action {
         switch self {
         case .next: String(localized: "Next app")
         case .previous: String(localized: "Previous app")
+        case .search: String(localized: "Find app or window")
         case .app(let i): String(localized: "App \(i + 1) in the list")
         }
     }

@@ -26,6 +26,8 @@ final class Clan: ObservableObject {
     @Published private(set) var freeWindows: [FreeWindow] = []
     /// Titles of the members' windows as last read, for the tabs. Kept in memory only.
     @Published private(set) var titles: [String: String] = [:]
+    /// The same whichever side the list is on, for the search.
+    private(set) var windowTitles: [String: String] = [:]
 
     /// Lays the shell around a member window (Accessibility coordinates). `occupied` is false
     /// while the place is empty.
@@ -75,6 +77,14 @@ final class Clan: ObservableObject {
     /// Apps opened out of sight just now, and until when they are kept there, see `openAll`.
     private var opening: [String: Date] = [:]
     private var openedAll = Date.distantPast
+    /// Windows without an icon that were there before they could be added by themselves, or whose icon
+    /// the user removed; and since when others have been waiting to be added.
+    private var leftOut: [AXUIElement] = []
+    private var waiting: [AXUIElement: Date] = [:]
+    /// Apps that were running before the group was opened, until their windows have been looked through.
+    private var openBefore: Set<String> = []
+    /// The user is dragging something onto an icon, see `spring`.
+    private var carrying = false
     /// Last member shown of each app, and the active app's main window when last read.
     private var lastShown: [String: String] = [:]
     private var lastMain: AXUIElement?
@@ -149,6 +159,7 @@ final class Clan: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self?.comeBackOnScreen() }
         }
         refreshRunning()
+        openBefore = Set(state.members.map(\.bundleID).filter { app($0) != nil })
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.poll() }
         poll()
     }
@@ -165,6 +176,7 @@ final class Clan: ObservableObject {
         timer = nil
         fitHidden?.cancel()
         opening = [:]
+        (leftOut, waiting, openBefore) = ([], [:], [])
         deactivate()
         showAll()
     }
@@ -218,6 +230,11 @@ final class Clan: ObservableObject {
             if let w = freeWindows.first(where: { $0.bundleID == id }) { add(window: w) } else { select(own.id) }
             return
         }
+        join(id, url)
+    }
+
+    /// `window`: the one the app's icon stands for, instead of its main window.
+    private func join(_ id: String, _ url: URL, window: AXUIElement? = nil) {
         claim?(id)
         let name = FileManager.default.displayName(atPath: url.path)
         if state.add(Member(bundleID: id, name: name.replacingOccurrences(of: ".app", with: ""),
@@ -226,12 +243,38 @@ final class Clan: ObservableObject {
             save()
         }
         refreshRunning()
+        if let window { bind(id, to: window) }
         select(id)
+    }
+
+    /// Adds the window the user dropped on the list.
+    func add(window number: CGWindowID, of app: NSRunningApplication) {
+        guard let id = app.bundleIdentifier, let url = app.bundleURL, !app.isTerminated else { return }
+        // Without the permission the window cannot be told from the app's others.
+        guard AX.canControl([id]) else { return add(url: url) }
+        let pid = app.processIdentifier
+        scanQueue.async {
+            let w = AX.windows(pid).first { AX.isWindow($0, number) }, title = w.map(AX.title) ?? ""
+            DispatchQueue.main.async {
+                guard let w else { return NSSound.beep() } // a dialog or palette
+                guard let first = self.state.members(of: id).first else { return self.join(id, url, window: w) }
+                if let own = self.bound.first(where: { $0.value == w })?.key { return self.select(own) }
+                if self.bound[first.id] == nil, self.expected[first.id] ?? w == w { self.bind(first.id, to: w); return self.select(first.id) }
+                self.add(window: FreeWindow(id: Int(bitPattern: CFHash(w)), window: w, bundleID: id, app: first.name, title: title))
+            }
+        }
     }
 
     /// Gives a further window of a member app its own icon.
     func add(window w: FreeWindow) {
-        guard let first = state.members(of: w.bundleID).first, !bound.values.contains(w.window) else { return }
+        if let id = giveIcon(to: w) { select(id) }
+    }
+
+    /// Returns the new icon.
+    private func giveIcon(to w: FreeWindow) -> String? {
+        guard let first = state.members(of: w.bundleID).first, !bound.values.contains(w.window) else { return nil }
+        leftOut.removeAll { $0 == w.window }
+        waiting[w.window] = nil
         let m = Member(bundleID: w.bundleID, name: first.name, path: first.path, key: UUID().uuidString, title: w.title)
         state.add(m)
         if bound[first.id] == nil, let e = expected[first.id], e != w.window { bind(first.id, to: e) }
@@ -243,13 +286,65 @@ final class Clan: ObservableObject {
         }
         save()
         refreshRunning()
-        select(m.id)
+        return m.id
     }
+
+    // MARK: New windows
+
+    func addsWindows(_ m: Member) -> Bool { state.addsWindows(of: m.bundleID) }
+
+    /// From now on: the windows that are open already are left as they are.
+    func setAddsWindows(_ on: Bool, _ m: Member) {
+        state.setAddsWindows(on, of: m.bundleID)
+        if on { leaveOut(freeWindows.filter { $0.bundleID == m.bundleID }.map(\.window)); openBefore.remove(m.bundleID) }
+        save()
+    }
+
+    private func leaveOut(_ windows: [AXUIElement]) { leftOut += windows.filter { !leftOut.contains($0) } }
+
+    /// Gives new windows an icon once they have been open for a moment: some apps show a window for
+    /// a start only, and a native tab looks like a new window until the member has followed it.
+    /// `whole`: apps that listed the windows of all their icons.
+    private func addNewWindows(whole: Set<String>) {
+        var next: [AXUIElement: Date] = [:]
+        for w in freeWindows where state.addsWindows(of: w.bundleID) && !leftOut.contains(w.window) { next[w.window] = waiting[w.window] ?? Date() }
+        waiting = next
+        guard !next.isEmpty else { return }
+        let due = freeWindows.filter { w in
+            // It may yet turn out to be the window of an icon that has none: after a start, titles come late.
+            let missing = state.members(of: w.bundleID).contains { bound[$0.id] == nil && closedIDs.contains($0.id) }
+            return whole.contains(w.bundleID) && next[w.window].map { Date().timeIntervalSince($0) > (missing ? 5 : 0.7) } ?? false
+        }
+        guard !due.isEmpty, NSEvent.pressedMouseButtons & 1 == 0, !dragging else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.refreshWindows() }
+            return
+        }
+        scanQueue.async {
+            let read = due.map { (free: $0, fits: AX.isResizable($0.window), main: Self.isMain($0.window)) }
+            DispatchQueue.main.async {
+                guard !self.tokens.isEmpty else { return }
+                for r in read {
+                    guard self.state.addsWindows(of: r.free.bundleID), self.freeWindows.contains(r.free) else { continue }
+                    guard r.fits else { self.leaveOut([r.free.window]); self.waiting[r.free.window] = nil; continue }
+                    guard let id = self.giveIcon(to: r.free) else { continue }
+                    self.log.notice("new window of \(r.free.bundleID, privacy: .public) added")
+                    let shown = self.attached && self.activeID.flatMap(self.member)?.bundleID == r.free.bundleID
+                    // The user has just opened it. Otherwise it waits behind the shown one, or hidden.
+                    if shown, r.main, self.app(id)?.isActive == true { self.select(id, covered: false) }
+                    else if shown { let f = self.windowFrame; self.queue.async { Self.align([r.free.window], to: f) } }
+                    else { self.fitHiddenSoon() }
+                }
+            }
+        }
+    }
+
+    private static func isMain(_ w: AXUIElement) -> Bool { AX.get(w, kAXMainAttribute) as? Bool ?? false }
 
     func remove(_ id: String) {
         guard let m = member(id) else { return }
         let app = app(id)
         state.remove(id)
+        if let w = bound[id] { leaveOut([w]) } // or it would come back by itself
         bound[id] = nil
         save()
         let sibling = state.members(of: m.bundleID).first { bound[$0.id] != nil }
@@ -343,6 +438,14 @@ final class Clan: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + Shell.coverAfter) {
             if gen == self.generation, !self.ready, !self.attached { self.cover?(member) }
         }
+    }
+
+    /// Something is held over an icon: its app comes to the front to have it dropped there. An app that
+    /// has to be started, or needs the permission, would interrupt the drag.
+    func spring(to id: String) {
+        guard id != activeID, runningIDs.contains(id), !lockedIDs.contains(id) else { return }
+        carrying = true
+        select(id)
     }
 
     /// Brings the shown member to the front without moving or exchanging anything. The shell never
@@ -622,6 +725,15 @@ final class Clan: ObservableObject {
     }
 
     private func hideOthers() {
+        if carrying {
+            // What is being dragged may come from one of them, and would be lost with its window.
+            if NSEvent.pressedMouseButtons & 1 != 0 {
+                let gen = generation
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { if gen == self.generation { self.hideOthers() } }
+                return
+            }
+            carrying = false
+        }
         let active = activeID.flatMap(member)?.bundleID
         for m in state.members where m.bundleID != active {
             guard let a = app(m.id), !a.isHidden else { continue }
@@ -750,6 +862,11 @@ final class Clan: ObservableObject {
     }
 
     // MARK: Moving together
+
+    /// Whether this is the window the group shows, or one of the same app right behind it.
+    func shows(_ bundleID: String, _ f: CGRect) -> Bool {
+        window != nil && activeID.flatMap(member)?.bundleID == bundleID && abs(f.minX - windowFrame.minX) < 3 && abs(f.minY - windowFrame.minY) < 3
+    }
 
     /// Where the member window is, or would be.
     var currentFrame: CGRect { window == nil ? targetFrame : windowFrame }
@@ -896,6 +1013,7 @@ final class Clan: ObservableObject {
     private func windowChanged(_ pid: pid_t) {
         guard follower == nil, !dragging else { return } // looks again when the button is up
         updateLevelSoon()
+        if let m = activeID.flatMap(member), addsWindows(m) { refreshWindows() }
         if Date() > ignoreUntil, NSEvent.pressedMouseButtons & 1 != 0 { userResized = true }
         sync(pid)
     }
@@ -1110,13 +1228,14 @@ final class Clan: ObservableObject {
     }
 
     /// Finds out which window belongs to which member and which have no icon yet.
-    private func refreshWindows() {
+    func refreshWindows() {
         guard !scanning, !tokens.isEmpty else { return }
         let apps = Set(state.members.filter { !lockedIDs.contains($0.id) }.map(\.bundleID))
             .compactMap { id in app(id).map { (id: id, pid: $0.processIdentifier) } }
-        let known = bound
+        let known = bound, left = leftOut
         scanning = true
         scanQueue.async {
+            let leftGone = left.filter(AX.isGone)
             let gone = Set(known.filter { AX.isGone($0.value) }.keys)
             let found = apps.map { a in
                 (id: a.id, main: AX.mainWindow(a.pid), windows: AX.windows(a.pid).map { (window: $0, title: AX.title($0)) })
@@ -1125,6 +1244,7 @@ final class Clan: ObservableObject {
                 self.scanning = false
                 guard !self.tokens.isEmpty else { return }
                 for id in gone where self.bound[id] == known[id] { self.bound[id] = nil }
+                var whole: Set<String> = []
                 var free: [FreeWindow] = [], closed: Set<String> = [], next = self.state, titles: [String: String] = [:]
                 for a in found {
                     let members = self.state.members(of: a.id)
@@ -1150,18 +1270,22 @@ final class Clan: ObservableObject {
                             next.setTitle(t, of: m.id)
                         }
                     }
-                    if self.side == .top {
-                        for m in members {
-                            guard let w = self.bound[m.id] ?? self.expected[m.id] else { continue }
-                            // An app too busy to answer keeps its title.
-                            titles[m.id] = a.windows.first { $0.window == w }?.title ?? self.titles[m.id]
-                        }
+                    for m in members {
+                        guard let w = self.bound[m.id] ?? self.expected[m.id] else { continue }
+                        // An app too busy to answer keeps its title.
+                        titles[m.id] = a.windows.first { $0.window == w }?.title ?? self.windowTitles[m.id]
                     }
+                    if members.allSatisfy({ m in self.bound[m.id].map { w in a.windows.contains { $0.window == w } } ?? true }) { whole.insert(a.id) }
                     free += rest.map { FreeWindow(id: Int(bitPattern: CFHash($0.window)), window: $0.window, bundleID: a.id, app: first.name, title: $0.title) }
                 }
                 if next != self.state { self.state = next; self.save() }
                 if free != self.freeWindows { self.freeWindows = free }
-                if titles != self.titles { self.titles = titles }
+                self.windowTitles = titles
+                let shownTitles = self.side == .top ? titles : [:]
+                if shownTitles != self.titles { self.titles = shownTitles }
+                self.leftOut.removeAll(where: leftGone.contains)
+                for a in found where self.openBefore.remove(a.id) != nil { self.leaveOut(free.filter { $0.bundleID == a.id }.map(\.window)) }
+                self.addNewWindows(whole: whole)
                 if closed != self.closedIDs { self.closedIDs = closed; self.refreshRunning() }
                 self.checkNewApps(found.filter { !$0.windows.isEmpty }.map(\.id))
             }
@@ -1176,7 +1300,9 @@ final class Clan: ObservableObject {
         var apps: [Member] = []
         for id in seen {
             guard let until = newApps[id], let m = state.members(of: id).first else { continue }
-            if freeWindows.contains(where: { $0.bundleID == id }) {
+            if state.addsWindows(of: id) {
+                newApps[id] = nil // no need to ask
+            } else if freeWindows.contains(where: { $0.bundleID == id }) {
                 newApps[id] = nil
                 apps.append(m)
             } else if until == .distantFuture {
@@ -1209,6 +1335,7 @@ final class Clan: ObservableObject {
         let open = Set(state.members.map(\.id).filter { app($0) != nil })
         bound = bound.filter { open.contains($0.key) }
         runningIDs = open.subtracting(closedIDs)
+        openBefore.formIntersection(state.members.filter { open.contains($0.id) }.map(\.bundleID))
         if let id = activeID, attached, !open.contains(id) {
             deactivate()
             placeShell?(targetFrame, false, true)

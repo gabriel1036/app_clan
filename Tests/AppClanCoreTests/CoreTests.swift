@@ -245,6 +245,45 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(s.title, "a, b, c +1")
     }
 
+    func testSearchIgnoresCaseAndAccents() {
+        XCTAssertEqual(Search.fold("Đồ Án ＡＢ"), "do an ab")
+        XCTAssertNotNil(Search.score("do an", names: ["Đồ án tốt nghiệp"]))
+        XCTAssertNotNil(Search.score("đồ", names: ["do an"]))
+        XCTAssertNil(Search.score("mail x", names: ["Mail"]))
+        XCTAssertEqual(Search.score("  ", names: ["Mail"]), 0)
+        XCTAssertEqual(Search.score("mail công việc", names: ["Inbox", "Mail"], more: ["Công việc"]), 4)
+    }
+
+    func testBestSearchResultComesFirst() {
+        let all = ["Gmail", "Work Mail", "Mail", "Notes", "Mailbox"]
+        XCTAssertEqual(Search.rank(all) { Search.score("mail", names: [$0]) }, ["Mail", "Mailbox", "Work Mail", "Gmail"])
+        XCTAssertEqual(Search.rank(all) { Search.score("", names: [$0]) }, all)
+    }
+
+    func testAddingNewWindowsIsKeptPerApp() throws {
+        var s = ClanState()
+        s.add(Member(bundleID: "a", name: "A", path: "/a"))
+        s.add(Member(bundleID: "a", name: "A", path: "/a", key: "2"))
+        XCTAssertFalse(s.addsWindows(of: "a"))
+        s.setAddsWindows(true, of: "a")
+        s = try JSONDecoder().decode(ClanState.self, from: JSONEncoder().encode(s))
+        XCTAssertTrue(s.addsWindows(of: "a"))
+        s.remove("a")
+        XCTAssertTrue(s.addsWindows(of: "a")) // the app still has an icon
+        s.remove("2")
+        XCTAssertFalse(s.addsWindows(of: "a"))
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(s), as: UTF8.self).contains("growing"))
+    }
+
+    func testMovedOrResized() {
+        let f = CGRect(x: 100, y: 100, width: 400, height: 300)
+        XCTAssertFalse(Layout.isMoved(f, from: f))
+        XCTAssertTrue(Layout.isMoved(f.offsetBy(dx: -50, dy: 0), from: f))
+        XCTAssertFalse(Layout.isMoved(CGRect(x: 50, y: 100, width: 450, height: 300), from: f)) // left edge
+        XCTAssertFalse(Layout.isMoved(CGRect(x: 50, y: 60, width: 450, height: 340), from: f)) // upper left corner
+        XCTAssertTrue(Layout.isMoved(CGRect(x: 20, y: 130, width: 300, height: 200), from: f)) // left its tiled place
+    }
+
     func testShortTitle() {
         XCTAssertEqual(WindowTitle.short("main.swift — app_clan", app: "Visual Studio Code"), "app_clan")
         XCTAssertEqual(WindowTitle.short("main.swift — app_clan — Visual Studio Code", app: "Visual Studio Code"), "app_clan")
@@ -346,7 +385,7 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(s[.next], tab)
         XCTAssertEqual(s[.previous], Shortcut(key: 48, modifiers: 0x1A00))
         XCTAssertEqual(s[.app(0)], Shortcut(key: 18, modifiers: 0x1800))
-        XCTAssertEqual(Set(Shortcuts.Action.allCases.compactMap { s[$0] }).count, 11) // each its own
+        XCTAssertEqual(Set(Shortcuts.Action.allCases.compactMap { s[$0] }).count, 12) // each its own
         let f5 = Shortcut(key: 96, modifiers: 0)
         s[.next] = f5
         s[.app(8)] = nil

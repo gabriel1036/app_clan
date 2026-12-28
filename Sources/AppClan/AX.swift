@@ -130,6 +130,25 @@ enum AX {
         (get(app(pid), kAXWindowsAttribute) as? [AXUIElement] ?? []).contains(w)
     }
 
+    /// False for most settings and information windows.
+    static func isResizable(_ w: AXUIElement) -> Bool {
+        var can = DarwinBoolean(false)
+        return AXUIElementIsAttributeSettable(w, kAXSizeAttribute as CFString, &can) == .success && can.boolValue
+    }
+
+    private typealias NumberOf = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+    /// macOS has no public call for this.
+    private static let numberOf = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow").map { unsafeBitCast($0, to: NumberOf.self) }
+
+    /// Whether this is the window with that number in the system's list. Should the call disappear, the
+    /// place on screen tells.
+    static func isWindow(_ w: AXUIElement, _ number: CGWindowID) -> Bool {
+        var n: CGWindowID = 0
+        if let numberOf, numberOf(w, &n) == .success { return n == number }
+        guard let f = frame(w), let g = WindowFollower.frame(of: number) else { return false }
+        return abs(f.minX - g.minX) < 3 && abs(f.minY - g.minY) < 3 && abs(f.width - g.width) < 3 && abs(f.height - g.height) < 3
+    }
+
     static func isFullScreen(_ w: AXUIElement) -> Bool { get(w, "AXFullScreen") as? Bool ?? false }
 
     /// Badge text of running apps as shown on the Dock, keyed by app path.

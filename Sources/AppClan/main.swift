@@ -18,8 +18,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         groups.windowsOutside = { [weak self] in self?.explainOutside($0, $1, $2) }
         buildMenu()
         HotKeys.shared.start { [weak self] action in
-            guard let clan = self?.groups.current?.clan else { return }
+            guard let groups = self?.groups else { return }
+            if action == .search { return SearchPanel.toggle(groups) }
+            guard let clan = groups.current?.clan else { return }
             switch action {
+            case .search: break
             case .next: clan.select(next: true)
             case .previous: clan.select(next: false)
             case .app(let i): clan.select(index: i)
@@ -59,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if groups.current != nil {
             menu.addItem(withTitle: String(localized: "Close Current Group Window"), action: #selector(closeGroup), keyEquivalent: "w").target = self
         }
+        menu.addItem(withTitle: String(localized: "Find App or Window…"), action: #selector(find), keyEquivalent: "").target = self
         menu.addItem(.separator())
         for g in groups.all {
             let item = menu.addItem(withTitle: g.clan.state.title, action: #selector(showGroup(_:)), keyEquivalent: "")
@@ -70,6 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func newGroup() { groups.new() }
+    @objc private func find() { SearchPanel.show(groups) }
     /// ⌘W, which in the settings window is for that window.
     @objc private func closeGroup() {
         if let w = NSApp.keyWindow, w.styleMask.contains(.closable) { return w.performClose(nil) }
@@ -190,6 +195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
             SettingsWindow.writePictures(to: path)
+            SearchPanel.writePictures(self.groups, to: path)
             exit(0)
         }
     }

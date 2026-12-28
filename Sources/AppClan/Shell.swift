@@ -841,6 +841,11 @@ final class Shell {
         stacked = true
     }
 
+    /// Where the list is on screen; empty while it is out of sight.
+    var listFrame: NSRect { veiled || dragging ? .zero : bar.frame }
+
+    func owns(_ window: Int) -> Bool { ([bar, backdrop] + cornerPanels).contains { $0.windowNumber == window } }
+
     /// On a desktop that is showing now, on whichever display.
     var isShown: Bool {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []

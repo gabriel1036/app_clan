@@ -7,6 +7,7 @@ struct BarView: View {
     let groups: Groups
     @ObservedObject var reorder: Reorder
     @State private var dropping = false
+    @State private var spring = Spring()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -25,14 +26,7 @@ struct BarView: View {
                         .padding(reorder.side == .left ? 5 : 3).allowsHitTesting(false)
                 }
             }
-            .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
-                for p in providers {
-                    _ = p.loadObject(ofClass: URL.self) { url, _ in
-                        if let url { DispatchQueue.main.async { clan.add(url: url) } }
-                    }
-                }
-                return true
-            }
+            .onDrop(of: [.fileURL, .item], delegate: ListDrop(clan: clan, reorder: reorder, spring: spring, dropping: $dropping))
     }
 
     /// Goes by what the shell shows, so that view and window turn together.
@@ -153,6 +147,55 @@ struct BarView: View {
                 .modifier(Shift(by: reorder.shift(i, id: clan.activeID ?? ""), side: reorder.side, instant: reorder.held && reorder.id == clan.activeID))
                 .allowsHitTesting(false)
         }
+    }
+}
+
+/// Apps dropped on the list are added. Anything else held over an icon brings its app to the front, to
+/// be dropped there, as with the icons in the Dock.
+private struct ListDrop: DropDelegate {
+    let clan: Clan, reorder: Reorder, spring: Spring
+    @Binding var dropping: Bool
+
+    /// Read as soon as the drag arrives, unlike what `DropInfo` offers.
+    private var apps: [URL] {
+        let urls = NSPasteboard(name: .drag).readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        return urls.filter { $0.pathExtension == "app" }
+    }
+
+    func dropEntered(info: DropInfo) {
+        spring.adds = !apps.isEmpty
+        dropping = spring.adds
+    }
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        if !spring.adds { spring.hold(over: reorder.member(at: info.location), clan) }
+        return DropProposal(operation: spring.adds ? .copy : .cancel)
+    }
+    func dropExited(info: DropInfo) { end() }
+    func performDrop(info: DropInfo) -> Bool {
+        defer { end() }
+        let apps = apps
+        guard spring.adds, !apps.isEmpty else { return false }
+        DispatchQueue.main.async { apps.forEach(clan.add) }
+        return true
+    }
+    private func end() { dropping = false; spring.hold(over: nil, clan) }
+}
+
+/// Counts how long something has been held over the same icon.
+private final class Spring {
+    static let time: TimeInterval = 0.6
+    var adds = false
+    private var id: String?
+    private var timer: Timer?
+
+    func hold(over id: String?, _ clan: Clan) {
+        guard id != self.id else { return }
+        self.id = id
+        timer?.invalidate()
+        guard let id else { return }
+        let t = Timer(timeInterval: Self.time, repeats: false) { [weak clan] _ in clan?.spring(to: id) }
+        timer = t
+        RunLoop.main.add(t, forMode: .common)
     }
 }
 
@@ -335,6 +378,7 @@ private struct MemberActions: ViewModifier {
                     ForEach(more) { w in Button(w.label) { clan.add(window: w) } }
                 }
             }
+            Toggle("Add New Windows Automatically", isOn: Binding(get: { clan.addsWindows(member) }, set: { clan.setAddsWindows($0, member) }))
             Divider()
             Button("Remove from Group") { clan.remove(member.id) }
             Button("Quit \(member.name)") { clan.app(member.id)?.terminate() }
@@ -471,6 +515,7 @@ private struct MoreMenu: View {
                 }
             }
             Divider()
+            Button("Find App or Window…") { later { SearchPanel.show(groups) } }
             Button("Open All Apps", action: clan.openAll).disabled(!clan.canOpenMore)
             Button("Rename Group…") { later(rename) }
             Picker("Color", selection: Binding(get: { clan.state.tint }, set: clan.setTint)) {

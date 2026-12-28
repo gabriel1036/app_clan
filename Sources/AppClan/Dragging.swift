@@ -32,12 +32,14 @@ final class WindowFollower {
         ended()
     }
 
-    static func frame(of number: CGWindowID) -> CGRect? {
+    static func info(of number: CGWindowID) -> [String: Any]? {
         var id = UnsafeRawPointer(bitPattern: UInt(number))
-        guard let ids = CFArrayCreate(nil, &id, 1, nil),
-              let info = (CGWindowListCreateDescriptionFromArray(ids) as? [[String: Any]])?.first,
-              let bounds = info[kCGWindowBounds as String] as? NSDictionary else { return nil }
-        return CGRect(dictionaryRepresentation: bounds)
+        guard let ids = CFArrayCreate(nil, &id, 1, nil) else { return nil }
+        return (CGWindowListCreateDescriptionFromArray(ids) as? [[String: Any]])?.first
+    }
+
+    static func frame(of number: CGWindowID) -> CGRect? {
+        (info(of: number)?[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
     }
 }
 

@@ -24,6 +24,7 @@ final class Groups: ObservableObject {
     private let hidden: HiddenApps
     private var changes: [ObjectIdentifier: AnyCancellable] = [:]
     private weak var lastUsed: Group?
+    private var windowCatch: WindowCatch?
 
     init(directory: URL) {
         self.directory = directory
@@ -44,6 +45,7 @@ final class Groups: ObservableObject {
         let wanted = all.filter { !$0.clan.state.isClosed }
         (wanted.isEmpty ? Array(all.prefix(1)) : wanted).forEach(open)
         lastUsed = all.first(where: \.isOpen)
+        windowCatch = WindowCatch(self)
     }
 
     /// Normally every app is shown again on quit. Apps still noted as hidden mean that App Clan
@@ -97,6 +99,13 @@ final class Groups: ObservableObject {
         open(g)
         lastUsed = g
         if let id = g.clan.activeID { g.clan.select(id) } else { g.shell?.stack(around: nil); g.shell?.focus() }
+    }
+
+    /// Goes to one app or window, in whichever group it is.
+    func show(_ g: Group, member id: String) {
+        open(g)
+        lastUsed = g
+        g.clan.select(id)
     }
 
     /// Closes the window and shows the group's apps again. The group can be reopened; an empty

@@ -49,6 +49,13 @@ final class Reorder: ObservableObject {
 
     init(clan: Clan) { self.clan = clan }
 
+    /// The icon at `p`.
+    func member(at p: CGPoint) -> String? {
+        guard list.contains(p), visible.contains(p) else { return nil }
+        let i = Int((along(p) - extent(list).start) / step)
+        return clan.state.members.indices.contains(i) ? clan.state.members[i].id : nil
+    }
+
     /// True when there is an icon to hold at `p`.
     func lift(at p: CGPoint) -> Bool {
         let hit = side == .left ? list.insetBy(dx: 0, dy: -Self.margin) : list.insetBy(dx: -Self.margin, dy: 0)

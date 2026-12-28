@@ -43,6 +43,13 @@ public struct ClanState: Codable, Equatable {
         get { position.flatMap(Layout.Side.init) ?? .left }
         set { position = newValue == .left ? nil : newValue.rawValue }
     }
+    /// Apps whose new windows get an icon by themselves.
+    private var growing: [String]?
+    public func addsWindows(of bundleID: String) -> Bool { growing?.contains(bundleID) ?? false }
+    public mutating func setAddsWindows(_ on: Bool, of bundleID: String) {
+        let rest = (growing ?? []).filter { $0 != bundleID }, all = on ? rest + [bundleID] : rest
+        growing = all.isEmpty ? nil : all
+    }
     /// Absent in files written before there could be several groups.
     private var closed: Bool?
     /// The group is kept, but its window is not open.
@@ -101,7 +108,11 @@ public struct ClanState: Codable, Equatable {
         if let i = members.firstIndex(where: { $0.id == id }) { members[i].title = title }
     }
 
-    public mutating func remove(_ id: String) { members.removeAll { $0.id == id } }
+    public mutating func remove(_ id: String) {
+        guard let app = members.first(where: { $0.id == id })?.bundleID else { return }
+        members.removeAll { $0.id == id }
+        if members(of: app).isEmpty { setAddsWindows(false, of: app) }
+    }
 
     public mutating func move(_ id: String, by offset: Int) {
         guard let i = members.firstIndex(where: { $0.id == id }) else { return }

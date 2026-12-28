@@ -47,6 +47,15 @@ public enum Layout {
         }
     }
 
+    /// Whether a window was moved rather than resized, which leaves an edge on either axis in place. One
+    /// that leaves a tiled place may change its size on the way.
+    public static func isMoved(_ now: CGRect, from old: CGRect) -> Bool {
+        guard abs(now.minX - old.minX) > 3 || abs(now.minY - old.minY) > 3 else { return false }
+        func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 1 }
+        if near(now.width, old.width), near(now.height, old.height) { return true }
+        return !((near(now.minX, old.minX) || near(now.maxX, old.maxX)) && (near(now.minY, old.minY) || near(now.maxY, old.maxY)))
+    }
+
     /// The whole group around a member window.
     public static func group(around window: CGRect, _ side: Side = .left) -> CGRect { bar(beside: window, side).union(window) }
 

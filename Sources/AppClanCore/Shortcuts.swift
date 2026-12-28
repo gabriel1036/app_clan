@@ -16,15 +16,16 @@ public struct Shortcut: Hashable {
 /// The keys of App Clan's actions. Only what differs from the standard keys is stored.
 public struct Shortcuts: Equatable {
     public enum Action: Hashable, CaseIterable {
-        case next, previous
+        case next, previous, search
         /// The icon at this place in the list, from 0.
         case app(Int)
 
-        public static let allCases: [Action] = [.next, .previous] + (0..<9).map(app)
+        public static let allCases: [Action] = [.next, .previous, .search] + (0..<9).map(app)
         var name: String {
             switch self {
             case .next: "next"
             case .previous: "previous"
+            case .search: "search"
             case .app(let i): "app\(i + 1)"
             }
         }
@@ -34,7 +35,8 @@ public struct Shortcuts: Equatable {
     static let standard: [Action: Shortcut] = {
         let digits = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9]
         var all: [Action: Shortcut] = [.next: Shortcut(key: kVK_Tab, modifiers: controlKey | optionKey),
-                                       .previous: Shortcut(key: kVK_Tab, modifiers: controlKey | optionKey | shiftKey)]
+                                       .previous: Shortcut(key: kVK_Tab, modifiers: controlKey | optionKey | shiftKey),
+                                       .search: Shortcut(key: kVK_ANSI_F, modifiers: controlKey | optionKey)]
         for (i, key) in digits.enumerated() { all[.app(i)] = Shortcut(key: key, modifiers: controlKey | optionKey) }
         return all
     }()

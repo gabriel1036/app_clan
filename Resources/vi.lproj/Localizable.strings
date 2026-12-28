@@ -95,3 +95,9 @@
 "The app you choose appears here" = "App bạn chọn sẽ hiện ở đây";
 "Untitled window" = "Cửa sổ không tên";
 "Empty group" = "Nhóm trống";
+"Find App or Window…" = "Tìm app hoặc cửa sổ…";
+"Find app or window" = "Tìm app hoặc cửa sổ";
+"Find an app or window" = "Tìm app hoặc cửa sổ";
+"No app or window found" = "Không tìm thấy app hay cửa sổ nào";
+"Add to “%@”" = "Thêm vào “%@”";
+"Add New Windows Automatically" = "Tự thêm cửa sổ mới";
