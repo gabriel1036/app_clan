@@ -39,7 +39,12 @@ System Settings → General → Language & Region → Applications. Tên menu tr
 ## Dùng
 
 - **Thêm app:** kéo app từ Finder vào thanh, hoặc bấm ô **+** ngay sau app cuối. App mới hiện đúng chỗ ô đó, ô **+** lùi thêm một chỗ.
+  App đang mở thì kéo luôn cửa sổ của nó, bằng thanh tiêu đề, vào danh sách; danh sách sáng lên là thả được.
 - **Chuyển app:** bấm icon, hoặc ⌃⌥1…⌃⌥9. ⌃⌥Tab sang app kế tiếp, ⌃⌥⇧Tab về app trước, bỏ qua app chưa chạy hoặc chưa được cấp quyền.
+- **Tìm app hoặc cửa sổ:** ⌃⌥F, hoặc **⋯** → **Tìm app hoặc cửa sổ…** Gõ một phần tên, không cần dấu; ↑ ↓ để chọn, Enter để
+  chuyển tới, Esc để thôi. Tìm trong mọi nhóm, kể cả nhóm đang đóng. Mục có dấu **+** là app hoặc cửa sổ chưa có icon: chọn thì được
+  thêm vào nhóm ghi bên dưới tên.
+- **Đưa file sang app khác trong nhóm:** kéo file rồi giữ trên icon hơn nửa giây, app đó hiện ra để bạn thả tiếp vào cửa sổ của nó.
 - **Mở cả bộ:** bấm **⋯** → **Mở tất cả app**. Các app chưa chạy được mở ngầm và ẩn cho tới khi bạn chọn.
 - **Di chuyển cả nhóm:** kéo chỗ trống trong danh sách, hoặc kéo chính cửa sổ app. Khi chưa hiện app nào, kéo
   phần trống còn lại cũng được. Nhóm nằm yên ở chỗ bạn thả, kể cả khi khuất một phần ngoài màn hình. Thả giữa hai màn
@@ -63,7 +68,9 @@ nhóm giữ nguyên, cửa sổ app co lại để nhường chỗ.
 Mỗi icon ứng với một cửa sổ. App mở nhiều cửa sổ (như VS Code, Chrome) có thể có nhiều icon trong cùng nhóm.
 
 - **Thêm cửa sổ:** mở sẵn cửa sổ đó trong app, rồi bấm **+** → **Cửa sổ khác của app trong nhóm**, hoặc bấm chuột phải
-  vào icon của app → **Thêm cửa sổ khác**.
+  vào icon của app → **Thêm cửa sổ khác**. Kéo cửa sổ đó vào danh sách cũng được.
+- **Tự thêm:** bấm chuột phải vào icon → **Tự thêm cửa sổ mới**. Từ đó cửa sổ nào app mở thêm cũng tự có icon. Cửa sổ đang mở sẵn
+  và cửa sổ bạn đã bỏ khỏi nhóm thì giữ nguyên.
 - Dưới các icon trùng nhau có tên ngắn lấy từ tiêu đề cửa sổ (hoặc tên bạn đặt); để chuột lên icon để xem đủ.
 - Các cửa sổ của cùng một app xếp chồng đúng một khung, cái được chọn nằm trên.
 - Icon mờ là cửa sổ đã đóng. Mở lại cửa sổ đó thì icon tự nhận lại theo tiêu đề.
@@ -90,7 +97,7 @@ Mỗi nhóm có cửa sổ riêng, mở được nhiều nhóm một lúc.
 - **Tên và màu:** bấm **⋯** → **Đổi tên nhóm…** hoặc **Màu**. Tên hiện trong menu và Mission Control; màu dùng cho vạch chỉ app đang mở.
 - **Xoá hẳn nhóm:** bấm **⋯** → **Xoá nhóm này…**
 - Phím tắt áp dụng cho nhóm dùng gần nhất, ưu tiên nhóm trên Desktop đang xem.
-- Mỗi app, cùng mọi cửa sổ của nó, chỉ thuộc một nhóm. Thêm app đang ở nhóm khác thì app chuyển sang nhóm này.
+- Mỗi app, cùng mọi cửa sổ của nó, chỉ thuộc một nhóm. Thêm app đang ở nhóm khác thì app chuyển sang nhóm này; riêng kéo cửa sổ thì không, để tránh kéo nhầm.
 
 ### Cài đặt
 
@@ -109,7 +116,7 @@ hiện lại ở lần mở kế tiếp; app do bạn tự ẩn thì giữ nguy�
 
 Từ macOS 27.3, App Clan chỉ xin quyền với từng app trong nhóm. Nó dùng Accessibility API cho hai việc: đọc và đặt vị trí, kích thước, trạng thái
 cửa sổ của app trong nhóm; đọc tiêu đề cửa sổ và số badge trên Dock. Tiêu đề hiện trên tab chỉ được giữ trong bộ nhớ. Khi một app có nhiều icon, tiêu đề các cửa sổ đó được lưu
-trong file cấu hình để nhận lại đúng cửa sổ lần sau. App không đọc nội dung cửa sổ, không chụp màn hình và không
+trong file cấu hình để nhận lại đúng cửa sổ lần sau. Khi bạn kéo cửa sổ của app khác, App Clan xem vị trí cửa sổ đó để biết nó có được thả vào danh sách không. App không đọc nội dung cửa sổ, không chụp màn hình và không
 kết nối mạng. Mọi lời gọi Accessibility nằm trong `Sources/AppClan/AX.swift` và `Clan.swift`.
 
 Cấu hình lưu ở `~/Library/Application Support/AppClan/`, mỗi nhóm một file: `clan.json`, `clan-2.json`…
@@ -136,5 +143,5 @@ cả bản dịch vào đó.
     swift test
     ./scripts/package.sh   # đóng gói bản tải về vào build/release/
     swift scripts/make-icon.swift   # vẽ lại icon app vào Resources/AppIcon.icns
-    "build/App Clan.app/Contents/MacOS/AppClan" --snapshot /tmp/bar   # vẽ mô phỏng danh sách, tab và Settings ra PNG
+    "build/App Clan.app/Contents/MacOS/AppClan" --snapshot /tmp/bar   # vẽ mô phỏng danh sách, tab, ô tìm và Settings ra PNG
     log show --last 5m --predicate 'subsystem == "dev.appclan.mac"'   # thời gian chuyển app

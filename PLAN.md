@@ -10,7 +10,6 @@ Cỡ việc: **S** nhỏ, **M** vừa, **L** lớn.
 | 2 | 0.3.0 | App list ngang kiểu tab trình duyệt | L | 0 (nên sau 1) |
 | 3 | 0.4.0 | Tìm kiếm, tự thêm cửa sổ, kéo cửa sổ vào nhóm, giữ file trên icon | M–L | 1, 2 |
 | 4 | 0.5.0 | Chia đôi hai app trong nhóm | L | 2 |
-| 5 | bất kỳ | Notarize, tự cập nhật | M | Tài khoản Apple Developer |
 | – | để sau | Xem trước cửa sổ, tự ẩn thanh, thanh ở phải/dưới, lệnh Terminal | – | 2 |
 
 Quy tắc chung:
@@ -27,9 +26,11 @@ Quy tắc chung:
 Đã xong trên nhánh `claude/sweet-lederberg-6a357c`: kéo sắp xếp icon, tiếng Anh, nút **+** mới, plan này và
 GitHub Actions (`.github/workflows/ci.yml`: test, build, ảnh `--snapshot`). `main` chưa đổi.
 
-Giai đoạn 1 và 2 đã viết xong ngay trên Mac ngày 2026-12-26, mỗi giai đoạn một nhánh, chưa gộp:
-`claude/phase-1-settings` (0.2.0) và `claude/phase-2-tabs` (0.3.0, tách từ nhánh trước).
-Người dùng thử rồi mới gộp và làm tiếp giai đoạn 3, 4. Kéo bằng chuột thật và hai màn hình chưa được thử.
+Giai đoạn 1, 2 và 3 đã viết xong ngay trên Mac, mỗi giai đoạn một nhánh tách từ nhánh trước, chưa gộp:
+`claude/phase-1-settings` (0.2.0), `claude/phase-2-tabs` (0.3.0), `claude/phase-3-search` (0.4.0).
+Đã thử với cửa sổ thật và chuột giả. Kéo bằng chuột thật và hai màn hình chưa được thử.
+
+Giai đoạn 5 (notarize, tự cập nhật) đã bỏ ngày 2026-12-28.
 
 ---
 
@@ -94,7 +95,7 @@ Người dùng thử rồi mới gộp và làm tiếp giai đoạn 3, 4. Kéo b
 ## Giai đoạn 3 – Tìm và thêm cửa sổ (0.4.0)
 
 ### 3.1 Tìm kiếm (M)
-- File mới `Search.swift`: ô tìm nổi, phím mặc định ⌃⌥F. Không dùng ⌃⌥Space vì macOS dùng để đổi bộ gõ.
+- `Search.swift` (so khớp, xếp hạng) và `SearchPanel.swift`: ô tìm nổi, phím mặc định ⌃⌥F. Không dùng ⌃⌥Space vì macOS dùng để đổi bộ gõ.
 - Tìm trong app và cửa sổ của mọi nhóm, cửa sổ chưa có icon, app đang chạy ngoài nhóm. Enter để chuyển tới hoặc thêm vào nhóm.
 - So khớp không phân biệt hoa thường và dấu; đổi "đ" thành "d" riêng vì bộ bỏ dấu của hệ thống không xử lý chữ này.
 
@@ -104,12 +105,13 @@ Người dùng thử rồi mới gộp và làm tiếp giai đoạn 3, 4. Kéo b
 - `add(window:)` hiện luôn chuyển sang cửa sổ vừa thêm. Cần kiểu thêm im lặng khi app đó không ở phía trước.
 
 ### 3.3 Kéo cửa sổ vào danh sách (M)
-- Mở rộng `clicked()` và `WindowFollower` để theo dõi cửa sổ ngoài nhóm khi đang bị kéo. Con trỏ vào danh sách thì sáng lên, thả ra thì thêm.
-- Chỉ nhận khi cửa sổ thật sự di chuyển theo chuột, để không nhầm với kéo chữ hoặc file.
+- `WindowCatch.swift` theo dõi cửa sổ ngoài nhóm khi đang bị kéo. Con trỏ vào danh sách thì sáng lên, thả ra thì thêm.
+- Chỉ nhận khi cửa sổ thật sự di chuyển theo chuột, để không nhầm với kéo chữ hoặc file, và khi danh sách không bị cửa sổ khác che.
+- Thả sát mép màn hình thì macOS xếp cửa sổ vào nửa màn hình trước; App Clan đợi cửa sổ nằm yên rồi mới thêm. Cần thử bằng chuột thật.
 
 ### 3.4 Giữ file trên icon để chuyển app (S–M)
 - Giữ 0,6 giây trên icon thì chuyển sang app đó, rồi thả tiếp vào cửa sổ. File `.app` vẫn là thêm vào nhóm.
-- **Thử trước:** nếu nguồn kéo cũng nằm trong nhóm (ví dụ Finder), chuyển app sẽ ẩn nguồn và có thể huỷ thao tác kéo. Nếu đúng vậy, hoãn ẩn nguồn đến khi thả.
+- Nguồn kéo có thể cũng nằm trong nhóm (ví dụ Finder), nên app cũ chỉ được ẩn sau khi thả.
 
 **Xong khi:** thêm được cửa sổ bằng cả ba cách và tìm ra app trong nhóm đang đóng.
 
@@ -127,19 +129,6 @@ Phần khó nhất: `Clan` hiện chỉ giữ **một** `activeID`, `window`, `w
 
 **Giới hạn bản đầu:** tối đa hai app; trong Mission Control hai cửa sổ hiện riêng.
 **Xong khi:** một cặp app chuyển qua lại, kéo, phóng to và mở lại sau khi khởi động vẫn đúng chỗ.
-
----
-
-## Giai đoạn 5 – Phát hành rộng
-
-Làm độc lập với các giai đoạn trên. Nên làm sớm: đổi chữ ký khiến người dùng cũ phải cấp lại quyền một lần, nên càng ít người dùng càng tốt.
-
-1. **Người dùng làm:** đăng ký Apple Developer Program (trả phí hằng năm), tạo chứng chỉ Developer ID, lưu thông tin notarize vào Keychain. Máy hiện chỉ có chứng chỉ tự ký.
-2. **Notarize (S):** `package.sh` ký với hardened runtime, gửi `notarytool`, rồi `stapler`. Bỏ hướng dẫn "Open Anyway" trong README.
-3. **Tự cập nhật (M):** Sparkle 2, file cập nhật đặt trên GitHub. `build.sh` và `package.sh` phải chép và ký thêm framework.
-4. Sửa README, mục Quyền riêng tư: App Clan sẽ kết nối mạng để kiểm tra bản mới, có công tắc tắt trong Settings.
-
-**Xong khi:** máy khác tải DMG về mở được ngay, và tự lên được bản kế tiếp.
 
 ---
 
