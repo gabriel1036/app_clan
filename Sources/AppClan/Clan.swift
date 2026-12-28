@@ -56,8 +56,6 @@ final class Clan: ObservableObject {
     var needTrust: ((Member) -> Void)?
     /// The member's window was closed while its app goes on with other windows.
     var windowClosed: ((Member) -> Void)?
-    /// Apps just added have windows without an icon, which will be hidden along with the app.
-    var windowsOutside: ((_ apps: [Member], _ windows: [FreeWindow]) -> Void)?
     /// The user did something with this group.
     var used: (() -> Void)?
     /// Takes an app out of any other group before it joins this one.
@@ -65,6 +63,7 @@ final class Clan: ObservableObject {
 
     let store: ClanStore
     private let hidden: HiddenApps
+    private let corner: ParkedWindows
     private let queue = DispatchQueue(label: "appclan.ax", qos: .userInteractive)
     private let log = Logger(subsystem: "dev.appclan.mac", category: "clan")
     /// Looks through the windows of all member apps, apart from `queue` so that a slow app does
@@ -82,9 +81,16 @@ final class Clan: ObservableObject {
     private var lockedAt = Date.distantPast
     /// The window an icon will show that was not used yet.
     private var expected: [String: AXUIElement] = [:]
-    /// Apps just added, and until when to look for windows of theirs without an icon: an app that
-    /// is starting may open its windows one after the other.
-    private var newApps: [String: Date] = [:]
+    /// Member apps that have windows outside the group. Hiding such an app would take those along, so only its
+    /// members' windows are put out of sight: the ones in `parked`, by icon.
+    private var outside: Set<String> = []
+    private var parked: [String: AXUIElement] = [:] { didSet { noteParked(oldValue) } }
+    /// Tells when the user goes from a window outside to one that is parked.
+    private var outsideObserver: (pid: pid_t, observer: WindowObserver)?
+    /// Such a window was clicked, but its app has not been read since.
+    private var clickedOutside = false
+    /// The window last clicked in another app: which one the user went to, before the app itself knows.
+    private var lastClick: (number: CGWindowID, pid: pid_t, at: Date)?
     /// Apps opened out of sight just now, and until when they are kept there, see `openAll`.
     private var opening: [String: Date] = [:]
     private var openedAll = Date.distantPast
@@ -166,13 +172,14 @@ final class Clan: ObservableObject {
     private var knownScreens = NSScreen.screens.map(\.frame)
     /// Until then, changes of the window belong to a double click on its header.
     private var zoomingUntil = Date.distantPast
-    private var levelCheckPlanned = false, titleCheckPlanned = false
+    private var levelCheckPlanned = false, titleCheckPlanned = false, scanPlanned = false
     private var canSave = true
 
     /// `frame` and `side`: where a new group goes; a saved group knows its place.
-    init(store: ClanStore, hidden: HiddenApps, frame: CGRect? = nil, side: ListSide = .left) {
+    init(store: ClanStore, hidden: HiddenApps, corner: ParkedWindows, frame: CGRect? = nil, side: ListSide = .left) {
         self.store = store
         self.hidden = hidden
+        self.corner = corner
         do { state = try store.load() ?? ClanState(side: side) } catch {
             state = ClanState()
             canSave = false // never overwrite a file we could not read
@@ -291,7 +298,6 @@ final class Clan: ObservableObject {
         let name = FileManager.default.displayName(atPath: url.path)
         if state.add(Member(bundleID: id, name: name.replacingOccurrences(of: ".app", with: ""),
                             path: url.standardizedFileURL.path)) {
-            newApps[id] = .distantFuture
             save()
         }
         refreshRunning()
@@ -396,9 +402,10 @@ final class Clan: ObservableObject {
                     self.log.notice("new window of \(r.free.bundleID, privacy: .public) added")
                     // The user has just opened it. Otherwise it waits behind the shown one, or hidden.
                     let active = self.activeID.flatMap(self.member)?.bundleID == r.free.bundleID
-                    if self.attached, active, r.main, self.app(id)?.isActive == true { self.select(id, covered: false) }
+                    let apart = !self.isShownApp(r.free.bundleID) // the user is in a window outside
+                    if self.attached, active || apart, r.main, self.app(id)?.isActive == true { self.select(id, covered: false) }
                     else if self.attached, self.isShownApp(r.free.bundleID) { self.putBehind(r.free.window, r.free.bundleID) }
-                    else { self.fitHiddenSoon() }
+                    else { self.tidyOutside(); self.fitHiddenSoon() }
                 }
             }
         }
@@ -426,9 +433,16 @@ final class Clan: ObservableObject {
         let app = app(id), wasPaired = state.pair(of: id) != nil
         state.remove(id)
         if let w = bound[id] { leaveOut([w]) } // or it would come back by itself
+        let leaves = bound[id] != nil
+        comeBack([id])
         bound[id] = nil
         closedBeside[id] = nil
         save()
+        // It is outside from now on, and must not stay hidden with the others.
+        if state.members(of: m.bundleID).isEmpty { outside.remove(m.bundleID) } else if leaves, !quietly {
+            outside.insert(m.bundleID)
+            if let app, app.isHidden, !isShownApp(m.bundleID) { putAway(app, m.bundleID) }
+        }
         let sibling = state.members(of: m.bundleID).first { bound[$0.id] != nil }
         if state.members(of: m.bundleID).isEmpty { app.map(unhide) }
         if let mate, let active = activeID, [mate.id, active].contains(id) {
@@ -595,13 +609,11 @@ final class Clan: ObservableObject {
         used?()
         if window == nil { focusShell?() }
         guard let w = window, let id = activeID, let app = app(id),
-              NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier || mate != nil else { return }
-        let pid = app.processIdentifier, two = mate != nil
+              NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier || mate != nil || inOutside else { return }
+        let pid = app.processIdentifier, alone = isOutside(id)
         raiseShell?(true, [])
         queue.async {
-            AXUIElementPerformAction(w, kAXRaiseAction as CFString)
-            if two { AX.set(w, kAXMainAttribute, kCFBooleanTrue) } // both may be of the same app
-            AX.set(AX.app(pid), kAXFrontmostAttribute, kCFBooleanTrue)
+            AX.bringToFront(w, pid, alone: alone)
         }
     }
 
@@ -628,7 +640,7 @@ final class Clan: ObservableObject {
         let taken = others.compactMap { bound[$0.id] }
         // While the app is starting, wait for the right window before settling for another one.
         let guess = !reopened || tries < 40
-        let partner = partner(of: member.id).flatMap(seeker)
+        let partner = partner(of: member.id).flatMap(seeker), alone = isOutside(member.id)
         queue.async {
             let found = Self.pick(pid, own: own, title: title, name: member.name, taken: taken, several: several, guess: guess)
             guard let w = found else {
@@ -668,7 +680,7 @@ final class Clan: ObservableObject {
             let goOn = DispatchQueue.main.sync { () -> Bool in
                 guard gen == self.generation else { return false }
                 self.ready = true
-                self.unhide(app)
+                if !alone || app.isHidden { self.unhide(app) } // or its other windows may come up
                 return true
             }
             guard goOn else { return }
@@ -680,9 +692,7 @@ final class Clan: ObservableObject {
                 Self.align(taken, to: target)
                 late = concealed && AX.frame(w)?.size != early
             }
-            AXUIElementPerformAction(w, kAXRaiseAction as CFString)
-            AX.set(w, kAXMainAttribute, kCFBooleanTrue)
-            AX.set(AX.app(pid), kAXFrontmostAttribute, kCFBooleanTrue)
+            AX.bringToFront(w, pid, alone: alone)
             let actual = full ? AX.frame(w) : self.keepOnScreen(w, asked: target)
             if !full, let actual, actual != target { Self.align(taken, to: actual) }
             DispatchQueue.main.async {
@@ -905,7 +915,7 @@ final class Clan: ObservableObject {
         mate = nil; mateObserver = nil; arranging = false; seen = nil; awaited = nil
         activeID = nil; window = nil; observer = nil
         follower?.stop(); follower = nil; dragging = false; conceal(false)
-        attached = false; ready = false; userResized = false; lastMain = nil
+        attached = false; ready = false; userResized = false; lastMain = nil; clickedOutside = false
     }
 
     private func hideOthers() {
@@ -918,11 +928,108 @@ final class Clan: ObservableObject {
             }
             carrying = false
         }
-        for m in state.members where !isShownApp(m.bundleID) {
-            guard let a = app(m.id), !a.isHidden else { continue }
-            hide(a, m.bundleID)
+        for id in Set(state.members.map(\.bundleID)) {
+            if isShownApp(id) { state.members(of: id).forEach { parked[$0.id] = nil }; continue } // `attach` has fetched them
+            guard let a = app(id), !a.isHidden else { continue }
+            putAway(a, id)
         }
         fitHiddenSoon()
+    }
+
+    // MARK: Windows outside the group
+
+    private func isOutside(_ id: String) -> Bool { member(id).map { outside.contains($0.bundleID) } ?? false }
+
+    /// The active app is in front, but with a window that is not the group's.
+    private var inOutside: Bool { clickedOutside || lastMain.map { w in freeWindows.contains { $0.window == w } } ?? false }
+
+    /// Takes a member app out of sight: hidden as a whole, or without the windows it has outside the group.
+    private func putAway(_ app: NSRunningApplication, _ id: String) {
+        let own = state.members(of: id).compactMap { m in (bound[m.id] ?? expected[m.id]).map { (id: m.id, window: $0) } }
+        guard outside.contains(id), !own.isEmpty else { return hide(app, id) }
+        for x in own { parked[x.id] = x.window }
+        let from = targetFrame
+        let spot = Layout.parking(from, screens: NSScreen.screens.map { Layout.flip($0.frame, primaryHeight: Self.primaryHeight) })
+        let pid = app.processIdentifier
+        queue.async {
+            // macOS lets no window of a hidden app leave the screen.
+            let hidden = DispatchQueue.main.sync { () -> Bool in
+                guard app.isHidden, self.outside.contains(id), !self.isShownApp(id) else { return false }
+                self.unhide(app)
+                return true
+            }
+            if hidden { _ = self.isShown(own[0].window, pid) }
+            for x in own {
+                // It may have been chosen again meanwhile.
+                guard DispatchQueue.main.sync(execute: { self.parked[x.id] == x.window && !self.isShownApp(id) }) else { continue }
+                guard !AX.isFullScreen(x.window), !AX.isMinimized(x.window) else { continue }
+                AX.withoutAnimation(x.window) { AX.setOrigin(x.window, spot) }
+            }
+        }
+    }
+
+    /// Keeps on disk which windows are in a corner, for a start after a crash.
+    private func noteParked(_ before: [String: AXUIElement]) {
+        for id in Set(before.keys).union(parked.keys) where before[id] != parked[id] {
+            var entry: ParkedWindow?, pid: pid_t = 0
+            if let w = parked[id], let number = AX.number(w), AXUIElementGetPid(w, &pid) == .success,
+               let app = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier {
+                entry = ParkedWindow(bundleID: app, pid: pid, number: number, frame: targetFrame)
+            }
+            note { try corner.set(entry, for: id) }
+        }
+    }
+
+    /// Puts parked windows back into the group's place at once: they leave the group, or App Clan quits.
+    private func comeBack(_ ids: [String]) {
+        for id in ids {
+            guard let w = parked.removeValue(forKey: id) else { continue }
+            AX.setFrame(w, targetFrame)
+        }
+    }
+
+    /// After a look through the windows: an app whose last window outside is gone is hidden like the others, and
+    /// windows that have got an icon since are parked too.
+    private func tidyOutside() {
+        for id in Set(state.members.map(\.bundleID)) where !isShownApp(id) {
+            let icons = state.members(of: id)
+            guard icons.contains(where: { parked[$0.id] != nil }), let a = app(id) else { continue }
+            if !outside.contains(id) {
+                icons.forEach { parked[$0.id] = nil }
+                hide(a, id)
+                fitHiddenSoon()
+            } else if icons.contains(where: { bound[$0.id] != nil && bound[$0.id] != parked[$0.id] }) { putAway(a, id) }
+        }
+        if let o = outsideObserver, !parked.keys.contains(where: { app($0)?.processIdentifier == o.pid }) { outsideObserver = nil }
+    }
+
+    /// The user is in a window outside the group. From there ⌘` leads to a parked one as well.
+    private func watchOutside(_ id: String, _ pid: pid_t) {
+        guard outsideObserver?.pid != pid else { return }
+        outsideObserver = WindowObserver(pid: pid) { [weak self] in
+            guard let self, !self.isShownApp(id) else { return }
+            self.refreshSoon()
+            self.queue.async {
+                let main = AX.mainWindow(pid)
+                // Closing the last one outside also leads there. Then the app is hidden instead.
+                let others = AX.windows(pid).filter { !AX.isMinimized($0) }
+                DispatchQueue.main.async {
+                    guard !self.isShownApp(id), self.app(id)?.isActive == true, let main, others.contains(where: { !self.bound.values.contains($0) }),
+                          let owner = self.parked.first(where: { $0.value == main })?.key else { return }
+                    self.select(owner, covered: false)
+                }
+            }
+        }.map { (pid, $0) }
+    }
+
+    /// Windows opened and closed outside are found soon after, not only by the next `poll`.
+    private func refreshSoon() {
+        guard !scanPlanned else { return }
+        scanPlanned = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.scanPlanned = false
+            self?.refreshWindows()
+        }
     }
 
     /// Whether one of the shown windows is of this app.
@@ -966,12 +1073,16 @@ final class Clan: ObservableObject {
 
     private func note(_ change: () throws -> Void) {
         do { try change() } catch {
-            log.error("cannot save hidden apps: \(error.localizedDescription, privacy: .public)")
+            log.error("cannot save what is hidden: \(error.localizedDescription, privacy: .public)")
         }
     }
 
     /// Called on quit, so no window is left hidden.
-    func showAll() { state.members.forEach { app($0.id).map(unhide) } }
+    func showAll() {
+        comeBack(Array(parked.keys))
+        outsideObserver = nil
+        state.members.forEach { app($0.id).map(unhide) }
+    }
 
     /// An app has come to the front. Now and then macOS tells so a moment before it counts the app as the one in
     /// front itself, so this looks again.
@@ -990,7 +1101,13 @@ final class Clan: ObservableObject {
         guard let id = app.bundleIdentifier, let first = state.members(of: id).first, !lockedIDs.contains(first.id),
               // A late event about an app that is no longer in front must not switch back to it.
               NSWorkspace.shared.frontmostApplication?.bundleIdentifier == id else { return }
+        // A window without an icon was clicked: the group stays as it is.
+        let click = lastClick.flatMap { $0.pid == app.processIdentifier && Date().timeIntervalSince($0.at) < 1 ? $0.number : nil }
         if isShownApp(id) {
+            if let click, outside.contains(id), !onScreen.contains(where: { $0.number == click }) {
+                clickedOutside = true // until `sync` has read it from the app
+                return sync(app.processIdentifier)
+            }
             used?()
             if activeID.flatMap(member)?.bundleID != id { turnToMate() }
             restack()
@@ -998,13 +1115,22 @@ final class Clan: ObservableObject {
             awaitPartner()
             return sync(app.processIdentifier) // perhaps with another of its windows in front
         }
-        guard state.members(of: id).count > 1 else { return select(first.id, covered: false) }
-        let gen = generation, pid = app.processIdentifier
+        guard state.members(of: id).count > 1 || outside.contains(id) else { return select(first.id, covered: false) }
+        let gen = generation, pid = app.processIdentifier, looks = outside.contains(id)
         queue.async {
-            let main = AX.mainWindow(pid), title = main.map(AX.title)
+            let clicked = looks ? click.flatMap { n in AX.windows(pid).first { AX.isWindow($0, n) } } : nil
+            // Just after coming to the front an app may still name the window used before.
+            if looks, clicked == nil { usleep(100_000) }
+            let main = clicked ?? AX.mainWindow(pid), title = main.map(AX.title)
             DispatchQueue.main.async {
                 guard gen == self.generation else { return }
                 let ids = self.state.members(of: id).map(\.id)
+                if let main, self.outside.contains(id), !ids.contains(where: { (self.bound[$0] ?? self.expected[$0]) == main }),
+                   self.freeWindows.contains(where: { $0.window == main }) || ids.allSatisfy({ self.bound[$0] != nil }) {
+                    self.log.notice("a window of \(id, privacy: .public) outside the group is in use")
+                    if self.attached { self.putAway(app, id) }
+                    return self.watchOutside(id, pid)
+                }
                 let shown = ids.first { main != nil && self.bound[$0] == main } ?? self.heir(id, title) ?? ids.first { $0 == self.lastShown[id] } ?? ids.first
                 if let shown { self.select(shown, covered: false) }
             }
@@ -1162,6 +1288,7 @@ final class Clan: ObservableObject {
         let now = NSScreen.screens.map(\.frame)
         guard now != knownScreens, screens != nil, !dragging else { return } // also sent for the Dock
         knownScreens = now
+        for id in Set(parked.keys.compactMap { member($0)?.bundleID }) { app(id).map { putAway($0, id) } }
         if mate != nil { return arrange(in: area) }
         let f = currentFrame, target = Layout.fit(f, in: Self.screen(containing: f), side)
         state.frame = Layout.fit(CGRect(origin: target.origin, size: targetFrame.size), in: Self.screen(containing: target), side)
@@ -1233,7 +1360,7 @@ final class Clan: ObservableObject {
     private func windowChanged(_ pid: pid_t) {
         guard follower == nil, !dragging else { return } // looks again when the button is up
         updateLevelSoon()
-        if [activeID, mate?.id].contains(where: { $0.flatMap(member).map(addsWindows) ?? false }) { refreshWindows() }
+        if [activeID, mate?.id].contains(where: { $0.flatMap(member).map(addsWindows) ?? false }) { refreshWindows() } else { refreshSoon() }
         if Date() > ignoreUntil, NSEvent.pressedMouseButtons & 1 != 0 { userResized = true }
         sync(pid)
     }
@@ -1281,7 +1408,8 @@ final class Clan: ObservableObject {
                 // The user went to another window that has its own icon, or closed this one.
                 let turned = self.lastMain != nil && main != self.lastMain
                     && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
-                self.lastMain = main
+                (self.lastMain, self.clickedOutside) = (main, false)
+                self.updateLevelSoon() // lower while the user is in a window outside
                 // It may have got its icon just now.
                 let owner = other ?? (replaced ? self.bound.first { $0.value == w && $0.key != self.activeID }?.key : nil)
                 if let owner, replaced || turned { return self.select(owner, covered: false) }
@@ -1449,7 +1577,7 @@ final class Clan: ObservableObject {
 
     /// The second half of `attach` for two windows that share the place. Runs on `queue`.
     private func attach(_ me: Part, beside other: Part, _ gen: Int, _ started: Date) {
-        let same = me.pid == other.pid
+        let same = me.pid == other.pid, alone = DispatchQueue.main.sync { self.isOutside(me.member.id) }
         /// Not if it was ended meanwhile: then the chosen one is shown alone. Runs on the main queue.
         func stillWanted() -> Bool {
             guard gen == self.generation else { return false }
@@ -1472,8 +1600,8 @@ final class Clan: ObservableObject {
         let goOn = DispatchQueue.main.sync { () -> Bool in
             guard gen == self.generation else { return false }
             self.ready = true
-            self.unhide(me.app)
-            if !same { self.unhide(other.app) }
+            if !alone || me.app.isHidden { self.unhide(me.app) }
+            if !same, !self.isOutside(other.member.id) || other.app.isHidden { self.unhide(other.app) }
             return true
         }
         guard goOn else { return }
@@ -1484,9 +1612,7 @@ final class Clan: ObservableObject {
         bringToCurrentDesktop(other.window, other.pid, first ? f.second : f.first)
         // Once the app is in front, the other one comes up right behind it. Within one app the last one wins.
         if same { AXUIElementPerformAction(other.window, kAXRaiseAction as CFString) }
-        AXUIElementPerformAction(me.window, kAXRaiseAction as CFString)
-        AX.set(me.window, kAXMainAttribute, kCFBooleanTrue)
-        AX.set(AX.app(me.pid), kAXFrontmostAttribute, kCFBooleanTrue)
+        AX.bringToFront(me.window, me.pid, alone: alone)
         if !same {
             AXUIElementPerformAction(other.window, kAXRaiseAction as CFString)
             AX.set(other.window, kAXMainAttribute, kCFBooleanTrue)
@@ -1567,17 +1693,13 @@ final class Clan: ObservableObject {
         absent.insert(id)
         guard let w = window else { return }
         let gen = generation, target = targetFrame, from = windowFrame, behind = windowsBehind
-        let next = handsOver ? activeID.flatMap(app)?.processIdentifier : nil
+        let next = handsOver ? activeID.flatMap(app)?.processIdentifier : nil, alone = activeID.map(isOutside) ?? false
         log.notice("the other window is gone, this one takes the whole place")
         windowFrame = target
         guard !dragging else { return } // put in place when the group is dropped
         ignoreUntil = Date() + 1
         queue.async {
-            if let next {
-                AXUIElementPerformAction(w, kAXRaiseAction as CFString)
-                AX.set(w, kAXMainAttribute, kCFBooleanTrue)
-                AX.set(AX.app(next), kAXFrontmostAttribute, kCFBooleanTrue)
-            }
+            if let next { AX.bringToFront(w, next, alone: alone) }
             guard !AX.isFullScreen(w) else { return }
             if !Shell.calm { Self.slide(w, from: from, to: target) }
             AX.setFrame(w, target)
@@ -1611,7 +1733,7 @@ final class Clan: ObservableObject {
     /// front, it can end up behind the others all the same: hence `tries`.
     private func liftMate(tries: Int = 2) {
         guard let mate, let w = window, let pid = activeID.flatMap(app)?.processIdentifier, let other = app(mate.id)?.processIdentifier,
-              !lifting, !arranging, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+              !lifting, !arranging, !inOutside, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
         let list = Self.windowList, same = pid == other
         guard let at = Self.index(in: list, pid: other, frame: mate.frame)?.at else { return }
         let over = list.prefix(at).contains { w in
@@ -1781,7 +1903,8 @@ final class Clan: ObservableObject {
                 if hidden.0, hidden.1 { self.divided = false; return } // until one of them is back
                 // The user went to another window that has its own icon, or closed this one.
                 let turned = self.lastMain != nil && main != self.lastMain
-                self.lastMain = main
+                (self.lastMain, self.clickedOutside) = (main, false)
+                self.updateLevelSoon()
                 if turned || a == nil, NSWorkspace.shared.frontmostApplication?.processIdentifier == pids.0,
                    let owner = self.bound.first(where: { $0.value == main })?.key, owner != me.id {
                     guard owner == it.id else { return self.select(owner, covered: false) }
@@ -1893,7 +2016,7 @@ final class Clan: ObservableObject {
             return
         }
         let all = Self.windowList, shown = shown(in: all)
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, !inOutside else {
             raiseShell?(false, shown.map(\.number))
             return
         }
@@ -1947,8 +2070,10 @@ final class Clan: ObservableObject {
 
     /// A mouse press in some other app.
     private func clicked(_ event: NSEvent) {
-        guard window != nil, let id = activeID, let pid = app(id)?.processIdentifier else { return }
         let hit = NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0)
+        lastClick = Self.windowList.first { $0[kCGWindowNumber as String] as? Int == hit }
+            .flatMap { $0[kCGWindowOwnerPID as String] as? pid_t }.map { (CGWindowID(hit), $0, Date()) }
+        guard window != nil, let id = activeID, let pid = app(id)?.processIdentifier else { return }
         if let mate, event.type == .leftMouseDown, !event.modifierFlags.contains(.command), !arranging, let other = app(mate.id)?.processIdentifier,
            Self.windowNumber(pid: other, frame: mate.frame).map(Int.init) == hit {
             turnToMate()
@@ -1958,6 +2083,7 @@ final class Clan: ObservableObject {
     }
 
     private func pressed(_ number: CGWindowID, _ event: NSEvent) {
+        if inOutside { (lastMain, clickedOutside) = (window, false) }
         raiseShell?(true, [number])
         // macOS zooms the window now, or back; the shell glides along.
         let y = Self.primaryHeight - NSEvent.mouseLocation.y - windowFrame.minY
@@ -2032,6 +2158,9 @@ final class Clan: ObservableObject {
             let found = apps.map { a in
                 (id: a.id, main: AX.mainWindow(a.pid), windows: AX.windows(a.pid).map { (window: $0, title: AX.title($0)) })
             }
+            let icons = Array(known.values)
+            let minimized = found.flatMap(\.windows).map(\.window).filter { !icons.contains($0) && AX.isMinimized($0) }
+            let away = Desktop.appsElsewhere(), elsewhere = Set(apps.filter { away.contains($0.pid) }.map(\.id))
             DispatchQueue.main.async {
                 self.scanning = false
                 if self.scanAgain {
@@ -2105,7 +2234,12 @@ final class Clan: ObservableObject {
                 // Those about to go are not dimmed first.
                 let going = self.going(closed), dimmed = closed.filter { going[$0] ?? 10 > 1 || self.closedBeside[$0] == nil }
                 if dimmed != self.closedIDs { self.closedIDs = dimmed; self.refreshRunning() }
-                self.checkNewApps(found.filter { !$0.windows.isEmpty }.map(\.id))
+                self.noteOutside(found.compactMap { a in
+                    // A minimized window is not in sight, and Accessibility does not list those on other desktops.
+                    let here = free.contains { $0.bundleID == a.id && !minimized.contains($0.window) }
+                    // With the group itself on another desktop nothing new can be told.
+                    return here || whole.contains(a.id) ? (a.id, here || elsewhere.contains(a.id) && self.app(a.id)?.isHidden == false) : nil
+                })
                 self.takeAway(going)
             }
         }
@@ -2161,28 +2295,14 @@ final class Clan: ObservableObject {
         if again { DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in self?.refreshWindows() } }
     }
 
-    /// `seen`: apps that have windows by now.
-    private func checkNewApps(_ seen: [String]) {
-        // Not while a member is still being put in place: its window may count as free, and it
-        // would take the focus from the dialog.
-        guard attached, !newApps.isEmpty else { return }
-        var apps: [Member] = []
-        for id in seen {
-            guard let until = newApps[id], let m = state.members(of: id).first else { continue }
-            if state.addsWindows(of: id) {
-                newApps[id] = nil // no need to ask
-            } else if freeWindows.contains(where: { $0.bundleID == id }) {
-                newApps[id] = nil
-                apps.append(m)
-            } else if until == .distantFuture {
-                newApps[id] = Date() + 10
-            } else if until < Date() {
-                newApps[id] = nil
-            }
+    /// `seen`: whether an app has windows outside the group.
+    private func noteOutside(_ seen: [(id: String, has: Bool)]) {
+        for (id, has) in seen {
+            // Of a hidden app only the main window can be told: what was known before counts.
+            if app(id)?.isHidden == true, !has { continue }
+            if has { outside.insert(id) } else { outside.remove(id) }
         }
-        guard !apps.isEmpty else { return }
-        let windows = freeWindows.filter { w in apps.contains { $0.bundleID == w.bundleID } }
-        RunLoop.main.soon { self.windowsOutside?(apps, windows) }
+        tidyOutside()
     }
 
     private func refreshAccess() {
@@ -2204,6 +2324,8 @@ final class Clan: ObservableObject {
         // Quit by the user: it is not started again only because the other one of a pair is chosen.
         absent = absent.union(runningIDs.subtracting(open)).subtracting(open.subtracting(runningIDs).subtracting(closedIDs))
         bound = bound.filter { open.contains($0.key) }
+        parked = parked.filter { open.contains($0.key) }
+        outside = outside.filter { app($0) != nil }
         closedBeside = closedBeside.filter { open.contains($0.key) }
         runningIDs = open.subtracting(closedIDs)
         openBefore.formIntersection(state.members.filter { open.contains($0.id) }.map(\.bundleID))

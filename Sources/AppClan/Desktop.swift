@@ -54,14 +54,19 @@ enum Desktop {
     }
 
     /// Whether an app has windows on a desktop that does not show now. Accessibility does not list those.
-    static func hasWindowsElsewhere(_ pid: pid_t) -> Bool {
+    static func hasWindowsElsewhere(_ pid: pid_t) -> Bool { appsElsewhere(only: pid).contains(pid) }
+
+    /// The apps that have such windows.
+    static func appsElsewhere(only pid: pid_t? = nil) -> Set<pid_t> {
         let now = Set(showing), list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        return list.contains { w in
-            guard w[kCGWindowOwnerPID as String] as? pid_t == pid, w[kCGWindowLayer as String] as? Int == 0,
-                  let number = w[kCGWindowNumber as String] as? Int else { return false }
+        var found: Set<pid_t> = []
+        for w in list {
+            guard let owner = w[kCGWindowOwnerPID as String] as? pid_t, pid == nil || owner == pid, !found.contains(owner),
+                  w[kCGWindowLayer as String] as? Int == 0, let number = w[kCGWindowNumber as String] as? Int else { continue }
             let on = all(number) // none for a closed window
-            return !on.isEmpty && now.isDisjoint(with: on)
+            if !on.isEmpty && now.isDisjoint(with: on) { found.insert(owner) }
         }
+        return found
     }
 
     /// Puts a window of ours where AppKit believes it is (Accessibility coordinates). AppKit itself

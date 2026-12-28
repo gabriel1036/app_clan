@@ -129,7 +129,7 @@ Bấm **⋯** → **Cài đặt…**, hoặc ⌘, khi App Clan là app đang dù
 ### Khi thoát
 
 Khi thoát App Clan, mọi app trong nhóm được hiện lại. Nếu App Clan bị crash hoặc bị tắt đột ngột, các app nó đã ẩn được
-hiện lại ở lần mở kế tiếp; app do bạn tự ẩn thì giữ nguyên.
+hiện lại ở lần mở kế tiếp, cửa sổ nó đã dời ra góc màn hình được đưa về chỗ của nhóm; app do bạn tự ẩn thì giữ nguyên.
 
 ## Quyền riêng tư
 
@@ -139,13 +139,13 @@ trong file cấu hình để nhận lại đúng cửa sổ lần sau. Khi bạn
 kết nối mạng. Mọi lời gọi Accessibility nằm trong `Sources/AppClan/AX.swift` và `Clan.swift`.
 
 Cấu hình lưu ở `~/Library/Application Support/AppClan/`, mỗi nhóm một file: `clan.json`, `clan-2.json`…
-Khi có app đang bị ẩn, `hidden.json` ghi lại các app đó để hiện lại sau crash.
+Khi có app đang bị ẩn, `hidden.json` ghi lại các app đó để hiện lại sau crash. Tương tự, `parked.json` ghi lại các cửa sổ đang nằm ở góc màn hình (không ghi tiêu đề).
 
 ## Giới hạn
 
 - macOS không cho nhúng cửa sổ của app khác, nên cửa sổ app chỉ được xếp liền với danh sách.
 - macOS ẩn và hiện cả app chứ không từng cửa sổ, nên một app không thể nằm trong hai nhóm.
-- Cửa sổ chưa có icon thì không được xếp, nhưng vẫn bị ẩn theo app; App Clan báo khi bạn thêm app có cửa sổ như vậy. Cửa sổ ở Desktop khác có thể chưa hiện trong danh sách để thêm.
+- Cửa sổ chưa có icon (ngoài nhóm) được để yên: chuyển qua lại trong nhóm không ẩn, không đưa nó lên trước. Khi app có cửa sổ như vậy, App Clan không ẩn cả app mà dời cửa sổ trong nhóm ra góc màn hình (còn lộ một điểm ảnh), và đưa về khi bạn chọn lại hoặc thoát. Cửa sổ ở Desktop khác có thể chưa hiện trong danh sách để thêm.
 - Sau khi app khởi động lại, cửa sổ được nhận lại theo tiêu đề; tiêu đề đã đổi hẳn thì có thể nhận nhầm. App đang full screen thì chỉ được chuyển tới, không xếp lại.
 - App đang mở ở Desktop khác được đưa về Desktop đang xem nếu máy có từ hai màn hình (và bật “Displays have separate
   Spaces”). Máy chỉ có một màn hình thì macOS chuyển sang Desktop của app, danh sách đi theo.

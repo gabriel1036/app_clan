@@ -156,6 +156,12 @@ enum AX {
     /// macOS has no public call for this.
     private static let numberOf = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow").map { unsafeBitCast($0, to: NumberOf.self) }
 
+    /// Its number in the system's list.
+    static func number(_ w: AXUIElement) -> CGWindowID? {
+        var n: CGWindowID = 0
+        return numberOf?(w, &n) == .success ? n : nil
+    }
+
     /// Whether this is the window with that number in the system's list. Should the call disappear, the
     /// place on screen tells.
     static func isWindow(_ w: AXUIElement, _ number: CGWindowID) -> Bool {
@@ -163,6 +169,53 @@ enum AX {
         if let numberOf, numberOf(w, &n) == .success { return n == number }
         guard let f = frame(w), let g = WindowFollower.frame(of: number) else { return false }
         return abs(f.minX - g.minX) < 3 && abs(f.minY - g.minY) < 3 && abs(f.width - g.width) < 3 && abs(f.height - g.height) < 3
+    }
+
+    private typealias ProcessOf = @convention(c) (pid_t, UnsafeMutableRawPointer) -> OSStatus
+    private typealias SetFront = @convention(c) (UnsafeMutableRawPointer, CGWindowID, UInt32) -> Int32
+    private static let processOf = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "GetProcessForPID").map { unsafeBitCast($0, to: ProcessOf.self) }
+    private static let setFront = dlsym(dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY), "_SLPSSetFrontProcessWithOptions")
+        .map { unsafeBitCast($0, to: SetFront.self) }
+
+    private typealias PostRecord = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer) -> Int32
+    private static let postRecord = dlsym(dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY), "SLPSPostEventRecordTo")
+        .map { unsafeBitCast($0, to: PostRecord.self) }
+
+    /// Tells an app which of its windows takes the keyboard, the way yabai and AltTab do. Without it the app keeps
+    /// to the window used before, though another one is in front, and what is typed goes there.
+    private static func makeKey(_ process: UnsafeMutableRawPointer, _ window: CGWindowID) {
+        var record = [UInt8](repeating: 0, count: 0xf8)
+        (record[0x04], record[0x3a]) = (0xf8, 0x10)
+        for i in 0x20..<0x30 { record[i] = 0xff } // a point outside the window: nothing in it is pressed
+        withUnsafeBytes(of: window) { for (i, b) in $0.enumerated() { record[0x3c + i] = b } }
+        for step: UInt8 in [1, 2] { // button down and up
+            record[0x08] = step
+            _ = record.withUnsafeMutableBytes { postRecord?(process, $0.baseAddress!) }
+        }
+    }
+
+    /// Apps that were brought to the front by one window. macOS keeps to that window: it comes up with every later
+    /// public call as well, so for these apps the private one has to name the window each time.
+    private static var byWindow: Set<pid_t> = []
+    private static let byWindowLock = NSLock()
+
+    /// Makes this the window in use. `alone`: the app's other windows stay where they are among those of other apps,
+    /// on every display. The public calls bring up all of them, or the one used last if that is on another display.
+    /// Should the private one disappear, the public ones have to do.
+    static func bringToFront(_ w: AXUIElement, _ pid: pid_t, alone: Bool) {
+        var number: CGWindowID = 0, process: (UInt32, UInt32) = (0, 0)
+        let names = byWindowLock.withLock { alone || byWindow.contains(pid) }
+        // First the app with this window, then the window within it: the other way round it may stay behind.
+        let done = names && numberOf?(w, &number) == .success && processOf?(pid, &process) == noErr
+            && setFront?(&process, number, 0x200) == 0 // as if the user did it
+        if done {
+            byWindowLock.withLock { _ = byWindow.insert(pid) }
+            makeKey(&process, number)
+        }
+        AXUIElementPerformAction(w, kAXRaiseAction as CFString)
+        set(w, kAXMainAttribute, kCFBooleanTrue)
+        if alone, done || NSRunningApplication(processIdentifier: pid)?.activate(options: []) == true { return }
+        set(app(pid), kAXFrontmostAttribute, kCFBooleanTrue)
     }
 
     static func isFullScreen(_ w: AXUIElement) -> Bool { get(w, "AXFullScreen") as? Bool ?? false }

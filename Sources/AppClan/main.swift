@@ -15,7 +15,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let snapshot { return writeSnapshot(to: snapshot) }
         groups.needTrust = { [weak self] in self?.explainTrust($0) }
         groups.windowClosed = { [weak self] in self?.explainClosed($0, $1) }
-        groups.windowsOutside = { [weak self] in self?.explainOutside($0, $1, $2) }
         buildMenu()
         HotKeys.shared.start { [weak self] action in
             guard let groups = self?.groups else { return }
@@ -116,31 +115,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.addButton(withTitle: String(localized: "Remove Icon"))
         if Dialog.run(alert) == .alertSecondButtonReturn { clan.remove(member.id) }
         clan.focusMember()
-    }
-
-    private func explainOutside(_ clan: Clan, _ apps: [Member], _ windows: [Clan.FreeWindow]) {
-        guard !explaining else { return }
-        explaining = true
-        defer { explaining = false }
-        let names = apps.map(\.name).joined(separator: ", ")
-        var list = windows.prefix(6).map { "• \($0.app): \($0.label)" }
-        if windows.count > 6 { list.append(String(localized: "• and \(windows.count - 6) more")) }
-        let alert = NSAlert()
-        alert.messageText = String(localized: "Windows of \(names) outside the group: \(windows.count)")
-        alert.informativeText = String(localized: "macOS can only hide an app as a whole. When you switch to another app in the group, these windows are hidden too:\n\n")
-            + list.joined(separator: "\n")
-        alert.addButton(withTitle: String(localized: "Got It"))
-        alert.addButton(withTitle: String(localized: "Add These Windows to the Group"))
-        alert.addButton(withTitle: String(localized: "Remove \(names) from the Group"))
-        switch Dialog.run(alert) {
-        case .alertSecondButtonReturn:
-            let shown = clan.activeID
-            // Some may have been closed or given an icon meanwhile.
-            for w in windows where clan.freeWindows.contains(where: { $0.window == w.window }) { clan.add(window: w) }
-            if let shown { clan.select(shown) }
-        case .alertThirdButtonReturn: apps.forEach { clan.removeApp($0.bundleID) }
-        default: clan.focusMember()
-        }
     }
 
     private func buildMenu() {

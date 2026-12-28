@@ -180,6 +180,11 @@ public enum Layout {
         return (free ?? spots.first)?.1 ?? .zero
     }
 
+    /// Whether no more of a window can be seen than `parking` leaves.
+    public static func isParked(_ window: CGRect, screens: [CGRect]) -> Bool {
+        !screens.contains { let i = $0.intersection(window); return !i.isNull && i.width > 2 && i.height > 2 }
+    }
+
     public static func mix(_ a: CGRect, _ b: CGRect, _ t: CGFloat) -> CGRect {
         func m(_ x: CGFloat, _ y: CGFloat) -> CGFloat { x + (y - x) * t }
         return CGRect(x: m(a.minX, b.minX), y: m(a.minY, b.minY), width: m(a.width, b.width), height: m(a.height, b.height))

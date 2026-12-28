@@ -87,12 +87,6 @@
 "The window “%@” is closed" = "Cửa sổ “%@” đã đóng";
 "Open that window again in %@ and click the icon once more, or remove this icon from the group." = "Mở lại cửa sổ đó trong %@ rồi bấm icon lần nữa, hoặc bỏ icon này khỏi nhóm.";
 "Remove Icon" = "Bỏ icon";
-"• and %lld more" = "• và %lld cửa sổ khác";
-"Windows of %@ outside the group: %lld" = "%@ còn %lld cửa sổ ngoài nhóm";
-"macOS can only hide an app as a whole. When you switch to another app in the group, these windows are hidden too:\n\n" = "macOS chỉ ẩn được cả app, nên khi bạn chuyển sang app khác trong nhóm, các cửa sổ này cũng bị ẩn theo:\n\n";
-"Got It" = "Đã hiểu";
-"Add These Windows to the Group" = "Thêm các cửa sổ này vào nhóm";
-"Remove %@ from the Group" = "Bỏ %@ khỏi nhóm";
 "About App Clan" = "Giới thiệu App Clan";
 "Quit App Clan" = "Thoát App Clan";
 "Edit" = "Sửa";

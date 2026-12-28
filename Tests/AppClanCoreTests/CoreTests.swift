@@ -586,6 +586,40 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(HiddenApps(directory: dir).pids, [:])
     }
 
+    func testParkedWindowsSurviveACrash() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("parked.json")
+        func window(_ number: UInt32) -> ParkedWindow {
+            ParkedWindow(bundleID: "a", pid: 7, number: number, frame: CGRect(x: 1, y: 2, width: 300, height: 400))
+        }
+        let first = ParkedWindows(directory: dir)
+        XCTAssertEqual(first.all, [:])
+        try first.set(nil, for: "missing")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        try first.set(window(1), for: "a")
+        try first.set(window(2), for: "b")
+        try first.set(window(3), for: "a")
+        let next = ParkedWindows(directory: dir)
+        XCTAssertEqual(next.all, ["a": window(3), "b": window(2)])
+        XCTAssertTrue(ClanStore.all(in: dir).isEmpty) // not taken for a group
+        try next.set(nil, for: "a")
+        try next.set(nil, for: "b")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        try Data("{".utf8).write(to: file)
+        XCTAssertEqual(ParkedWindows(directory: dir).all, [:])
+    }
+
+    func testIsParked() {
+        let screens = [CGRect(x: 0, y: 0, width: 1512, height: 982), CGRect(x: 1512, y: 0, width: 1920, height: 1080)]
+        let window = CGRect(x: 100, y: 100, width: 800, height: 600)
+        XCTAssertFalse(Layout.isParked(window, screens: screens))
+        for w in [window, window.offsetBy(dx: 1500, dy: 0)] {
+            XCTAssertTrue(Layout.isParked(CGRect(origin: Layout.parking(w, screens: screens), size: w.size), screens: screens))
+        }
+        XCTAssertFalse(Layout.isParked(CGRect(x: 1400, y: 900, width: 800, height: 600), screens: screens)) // the user can get hold of it
+    }
+
     func testStoreRoundTripMissingAndCorrupt() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

@@ -18,10 +18,9 @@ final class Groups: ObservableObject {
     var needTrust: ((Member) -> Void)?
     var windowClosed: ((Clan, Member) -> Void)?
 
-    var windowsOutside: ((Clan, [Member], [Clan.FreeWindow]) -> Void)?
-
     private let directory: URL
     private let hidden: HiddenApps
+    private let corner: ParkedWindows
     private var changes: [ObjectIdentifier: AnyCancellable] = [:]
     private weak var lastUsed: Group?
     private var windowCatch: WindowCatch?
@@ -29,8 +28,9 @@ final class Groups: ObservableObject {
     init(directory: URL) {
         self.directory = directory
         hidden = HiddenApps(directory: directory)
-        ClanStore.all(in: directory).forEach { append(Clan(store: $0, hidden: hidden)) }
-        if all.isEmpty { append(Clan(store: ClanStore.next(in: directory, besides: []), hidden: hidden, side: Preference.newSide)) }
+        corner = ParkedWindows(directory: directory)
+        ClanStore.all(in: directory).forEach { append(Clan(store: $0, hidden: hidden, corner: corner)) }
+        if all.isEmpty { append(Clan(store: ClanStore.next(in: directory, besides: []), hidden: hidden, corner: corner, side: Preference.newSide)) }
         var seen: Set<String> = []
         for g in all {
             let apps = Set(g.clan.state.members.map(\.bundleID))
@@ -42,6 +42,7 @@ final class Groups: ObservableObject {
     /// Opens the windows that were open last time, or the first one.
     func start() {
         showLeftHidden()
+        fetchParked()
         let wanted = all.filter { !$0.clan.state.isClosed }
         (wanted.isEmpty ? Array(all.prefix(1)) : wanted).forEach(open)
         lastUsed = all.first(where: \.isOpen)
@@ -59,6 +60,27 @@ final class Groups: ObservableObject {
             }
             do { try hidden.remove(id) } catch {
                 log.error("cannot save hidden apps: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// The same for windows left in a corner of the screen: they go back to their group's place. One that cannot be
+    /// found, as on another desktop or without access to its app, stays noted for the next start.
+    private func fetchParked() {
+        let log = Logger(subsystem: "dev.appclan.mac", category: "groups")
+        let screens = NSScreen.screens.map { Layout.flip($0.frame, primaryHeight: Clan.primaryHeight) }
+        for (icon, p) in corner.all {
+            if NSRunningApplication(processIdentifier: p.pid)?.bundleIdentifier == p.bundleID {
+                guard let w = AX.windows(p.pid).first(where: { AX.number($0) == p.number }), let f = AX.frame(w) else { continue }
+                // The user may have moved it since.
+                if Layout.isParked(f, screens: screens) {
+                    let owner = all.first { $0.clan.state.members.contains { $0.id == icon } }
+                    AX.setFrame(w, owner?.clan.targetFrame ?? p.frame)
+                    log.notice("a window of \(p.bundleID, privacy: .public) is back from the corner, left there by the last run")
+                }
+            }
+            do { try corner.set(nil, for: icon) } catch {
+                log.error("cannot save parked windows: \(error.localizedDescription, privacy: .public)")
             }
         }
     }
@@ -90,7 +112,7 @@ final class Groups: ObservableObject {
         let open = all.filter(\.isOpen).map(\.clan.currentFrame)
         let from = current?.clan.currentFrame, side = Preference.newSide
         let frame = from.map { Layout.cascade(from: $0, in: Clan.screen(containing: $0), avoiding: open, side) }
-        let g = append(Clan(store: ClanStore.next(in: directory, besides: all.map(\.clan.store)), hidden: hidden, frame: frame, side: side))
+        let g = append(Clan(store: ClanStore.next(in: directory, besides: all.map(\.clan.store)), hidden: hidden, corner: corner, frame: frame, side: side))
         show(g)
     }
 
@@ -136,7 +158,6 @@ final class Groups: ObservableObject {
             while let other = self.owner(of: id, besides: clan) { other.clan.removeApp(id) }
         }
         clan.windowClosed = { [weak self, weak clan] in if let clan { self?.windowClosed?(clan, $0) } }
-        clan.windowsOutside = { [weak self, weak clan] in if let clan { self?.windowsOutside?(clan, $0, $1) } }
         clan.needTrust = { [weak self] in self?.needTrust?($0) }
         // Menus list the members of every group.
         changes[ObjectIdentifier(g)] = clan.$state.dropFirst().sink { [weak self] _ in self?.objectWillChange.send() }
