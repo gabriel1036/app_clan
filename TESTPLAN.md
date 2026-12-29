@@ -125,6 +125,8 @@ Cách chạy: **M** chạy tự động được bằng cửa sổ thật và ch
 | F-ICO-04 | P0 | M | `a1`, `a2` có icon riêng; **Đóng cửa sổ** ở `a1` | Chỉ `a1` đóng, `a2` còn nguyên |
 | F-ICO-05 | P0 | M | **Đóng cửa sổ** khi `a1` có nội dung chưa lưu | Cửa sổ hiện ra để trả lời; bấm Cancel thì cửa sổ và nội dung còn nguyên |
 | F-ICO-06 | P1 | M | ⌘Q khi đang ở B | Chỉ B thoát, icon B còn, nhóm chạy tiếp |
+| F-ICO-07 | P1 | M | **Màu icon** trên một icon, xem ở danh sách trái và tab trên, mở lại App Clan, rồi chọn **Không có** | Chỉ icon đó đổi nền; vạch chỉ app đang mở cùng màu; màu còn sau khi mở lại; bỏ được màu |
+| F-ICO-08 | P1 | M | Mở cấu hình 0.5.1 có màu nhóm, trong đó một icon đã có màu riêng | Icon chưa có màu nhận màu của nhóm; icon có màu riêng giữ nguyên |
 
 ### 3.6 Danh sách ngang kiểu tab
 
@@ -152,6 +154,7 @@ Cách chạy: **M** chạy tự động được bằng cửa sổ thật và ch
 | F-PAIR-09 | P1 | M | Ghép `a1` với `a2` (cùng một app) | Bấm cửa sổ nào thì cửa sổ đó nhận bàn phím |
 | F-PAIR-10 | P1 | M | Ghép C với B; ghép D với B | Dưới C được lấp màu danh sách; B thấp theo D để mép dưới bằng nhau |
 | F-PAIR-11 | P0 | M | N đè lên cặp; chọn cặp lần lượt bằng bấm cửa sổ, Dock, ⌘Tab | Cả hai cửa sổ cùng lên trước N, N không chen vào giữa |
+| F-PAIR-12 | P0 | M | Ghép D với một app có cỡ tối thiểu lớn, trên dưới rồi trái phải; phóng to, thu về, kéo thanh chia tới sát hai đầu | Không cửa sổ nào tràn màn hình; nhóm không phình ra; vạch dừng ở cỡ nhỏ nhất đã biết của mỗi app |
 
 ### 3.8 Nhiều cửa sổ của một app
 
@@ -173,13 +176,16 @@ Cách chạy: **M** chạy tự động được bằng cửa sổ thật và ch
 | F-GRP-01 | P0 | M | **Cửa sổ nhóm mới** từ **⋯** và từ Dock | Nhóm mới độc lập, nhóm cũ không đổi |
 | F-GRP-02 | P0 | M | **Đóng cửa sổ nhóm này**, rồi mở lại | App hiện lại hết khi đóng; mở lại đủ icon, tên, màu, cặp |
 | F-GRP-03 | P1 | M | Đóng nhóm trống | Nhóm bị xoá, không còn trong menu |
-| F-GRP-04 | P1 | M | Đổi tên và màu nhóm | Tên ở menu và Mission Control, màu ở vạch chỉ app đang mở |
+| F-GRP-04 | P1 | M | Đổi tên nhóm, rồi để trống | Tên ở đầu danh sách, menu, ô tìm và Mission Control; để trống thì nhãn ở đầu danh sách không hiện |
 | F-GRP-05 | P0 | M | **Xoá nhóm này…**, bấm huỷ, rồi làm lại và đồng ý | Có hỏi trước; huỷ thì còn nguyên; xoá thì app hiện lại, không app nào bị đóng |
 | F-GRP-06 | P1 | M | Thêm B vào nhóm 2 khi B ở nhóm 1 | B chuyển sang nhóm 2 cùng mọi cửa sổ |
 | F-GRP-07 | P1 | T | Kéo cửa sổ của B (nhóm 1) vào danh sách nhóm 2 | B không đổi nhóm |
 | F-GRP-08 | P1 | M | Mở hai nhóm, dùng nhóm 2 rồi bấm ⌃⌥1 | Áp dụng cho nhóm 2 |
 | F-GRP-09 | P2 | T | Nhóm trống: mở Mission Control, ⌘\`, bấm chỗ trống | Có mặt như cửa sổ thường, App Clan thành app đang dùng |
 | F-GRP-10 | P2 | T | Mở Mission Control, bấm icon trong dải cạnh nhóm | Mission Control đóng, app đó hiện |
+| F-GRP-11 | P1 | M | Bấm vào tên nhóm ở đầu danh sách; kéo tên đó | Bấm thì hỏi tên mới; kéo thì cả nhóm di chuyển, không hỏi tên |
+| F-GRP-12 | P1 | M | Bấm tên nhóm 5 lần liên tiếp khi hộp thoại đang mở | Chỉ có một hộp thoại, được đưa lên trước |
+| F-GRP-13 | P2 | M | Danh sách ở trên, nhóm có tên, thêm dần tab | Tên nhóm ẩn đi khi tab cần chỗ cho tiêu đề |
 
 ### 3.10 Cài đặt, mở cả bộ, thoát
 
