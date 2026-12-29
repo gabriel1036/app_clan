@@ -535,7 +535,7 @@ final class Shell {
 
     private func showLine(_ f: CGRect?) {
         guard let f else { return line.orderOut(nil) }
-        lineView.color = clan.state.tint?.color ?? .controlAccentColor
+        lineView.color = .controlAccentColor
         line.setFrame(Layout.flip(dividerView.isStacked ? f.insetBy(dx: 0, dy: 2) : f.insetBy(dx: 2, dy: 0), primaryHeight: Clan.primaryHeight), display: true)
         if !line.isVisible { line.orderFrontRegardless() }
     }

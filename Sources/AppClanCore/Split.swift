@@ -49,11 +49,13 @@ public enum Split {
     }
 
     /// The place of the divider when it is let go at `p`: how much the first window gets.
-    public static func share(at p: CGPoint, in area: CGRect, stacked: Bool) -> CGFloat {
+    /// `least`: what each window is known to need, as far as there is room for both.
+    public static func share(at p: CGPoint, in area: CGRect, stacked: Bool, least: (first: CGFloat, second: CGFloat) = (0, 0)) -> CGFloat {
         let room = length(area.size, stacked) - gap
         guard room > 0 else { return 0.5 }
-        let wanted = (stacked ? p.y - area.minY : p.x - area.minX) - gap / 2
-        return first(wanted / room, of: area, stacked) / room
+        let wanted = first(((stacked ? p.y - area.minY : p.x - area.minX) - gap / 2) / room, of: area, stacked)
+        guard least.first + least.second <= room else { return wanted / room }
+        return min(max(wanted, least.first), room - least.second) / room
     }
 
     /// Between two windows, all the way across the area.
@@ -136,7 +138,44 @@ public struct Fitting {
     public private(set) var area: CGRect
     public private(set) var first = CGRect.zero, second = CGRect.zero
     private var wanted: CGRect, share: CGFloat, stacked: Bool, room: CGRect
-    private var least: (CGFloat, CGFloat) = (0, 0), most: (CGFloat, CGFloat) = (.infinity, .infinity), across: CGFloat = 0
+    private var limits = (Limits(), Limits()), across: CGFloat = 0
+
+    /// How small and how large one window gets.
+    private struct Limits {
+        /// A terminal's window goes by whole lines of text, so it may take a little more than it is asked to.
+        static let step: CGFloat = 30
+        /// How much less to ask for then, until it stays within its room. Half a line will do where it takes
+        /// the nearest one, a whole one where it always rounds up.
+        static let spares: [CGFloat] = [8, 16, step]
+        var least: CGFloat = 0, most = CGFloat.infinity
+        /// `least` may be no more than such a line.
+        private(set) var isDoubtful = false
+        /// It is asked for this much less than there is room for.
+        private(set) var spare: CGFloat = 0
+        private var retrying = false
+
+        mutating func note(_ asked: CGFloat, _ taken: CGFloat) {
+            let over = taken - asked - spare
+            if over > 1 {
+                if retrying, over <= Self.step, let next = Self.spares.first(where: { $0 > spare }) { spare = next } else if taken > least {
+                    // Asked for less and less it still took too much: that is as small as it gets.
+                    (least, isDoubtful, retrying, spare) = (taken, over <= Self.step && !retrying, false, 0)
+                }
+            }
+            // Not for a few points, see `step`.
+            if taken < asked - Self.step { most = min(most, max(taken, least)) }
+        }
+
+        /// There is not enough room for what it took: to be asked for less.
+        mutating func retry() { (least, isDoubtful, retrying, spare) = (0, false, true, Self.spares[0]) }
+
+        func limited(_ x: CGFloat) -> CGFloat { max(min(x, most), least) }
+    }
+    /// How small the windows get, as far as it was found out, also with places of another size.
+    public private(set) var least: (first: CGFloat, second: CGFloat) = (0, 0)
+    public var isStacked: Bool { stacked }
+    /// How often to ask at most.
+    public static let tries = 12
     /// Where both end if one of them falls a little short of the area, as a terminal does, whose window goes
     /// by whole lines of text. nil once the other one has not taken that.
     private var end: CGFloat? = .infinity
@@ -149,6 +188,7 @@ public struct Fitting {
             (wanted, self.room) = (area, room)
         } else {
             (self.area, wanted, self.share, self.stacked, self.room) = (area, area, share, stacked, room)
+            if let known, known.stacked == stacked { least = known.least }
         }
         place()
     }
@@ -156,14 +196,13 @@ public struct Fitting {
     /// `one` and `two`: the sizes the windows have taken. Returns whether they are to be asked for other places.
     public mutating func learn(_ one: CGSize, _ two: CGSize) -> Bool {
         let before = (first, second)
-        func note(_ asked: CGRect, _ taken: CGSize, _ least: inout CGFloat, _ most: inout CGFloat) {
-            let a = Split.length(asked.size, stacked), t = Split.length(taken, stacked)
-            if t > a + 1 { least = max(least, t) }
-            // Not for a few points: a terminal's window, for one, changes by whole characters.
-            if t < a - 30 { most = min(most, max(t, least)) }
+        limits.0.note(Split.length(first.size, stacked), Split.length(one, stacked))
+        limits.1.note(Split.length(second.size, stacked), Split.length(two, stacked))
+        func known(_ l: Limits, _ taken: CGSize, _ before: CGFloat) -> CGFloat {
+            if l.least > 0, !l.isDoubtful { return l.least }
+            return Split.length(taken, stacked) < before - 1 ? 0 : before // it was wrong, then
         }
-        note(first, one, &least.0, &most.0)
-        note(second, two, &least.1, &most.1)
+        least = (known(limits.0, one, least.first), known(limits.1, two, least.second))
         let asked = Split.across(first.size, stacked), whole = Split.across(area.size, stacked)
         for taken in [one, two].map({ Split.across($0, stacked) }) {
             across = max(across, taken)
@@ -177,10 +216,12 @@ public struct Fitting {
 
     private mutating func place() {
         let total = Split.length(wanted.size, stacked) - Split.gap
-        func limited(_ x: CGFloat, _ least: CGFloat, _ most: CGFloat) -> CGFloat { max(min(x, most), least) }
-        var a = limited(Split.first(share, of: wanted, stacked), least.0, most.0)
-        let b = limited(total - a, least.1, most.1)
-        a = limited(total - b, least.0, most.0)
+        if limits.0.least + limits.1.least > total {
+            if limits.1.isDoubtful { limits.1.retry() } else if limits.0.isDoubtful { limits.0.retry() }
+        }
+        var a = limits.0.limited(Split.first(share, of: wanted, stacked))
+        let b = limits.1.limited(total - a)
+        a = limits.0.limited(total - b)
         let long = a + Split.gap + b, wide = max(Split.across(wanted.size, stacked), min(across, Split.across(room.size, stacked)))
         if wide != Split.across(area.size, stacked) { end = .infinity } // to be found out anew
         area.size = stacked ? CGSize(width: wide, height: long) : CGSize(width: long, height: wide)
@@ -188,6 +229,6 @@ public struct Fitting {
         area.origin.y = max(min(wanted.minY, room.maxY - area.height), room.minY)
         var both = area
         if let end { both.size = stacked ? CGSize(width: min(wide, end), height: long) : CGSize(width: long, height: min(wide, end)) }
-        (first, second) = Split.cut(both, first: a, second: b, stacked)
+        (first, second) = Split.cut(both, first: a - limits.0.spare, second: b - limits.1.spare, stacked)
     }
 }

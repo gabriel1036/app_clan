@@ -506,7 +506,7 @@ final class Clan: ObservableObject {
 
     func renameGroup(to name: String) { state.rename(to: name); save() }
 
-    func setTint(_ tint: GroupColor?) { state.tint = tint; save() }
+    func setTint(_ tint: IconColor?, of id: String) { state.setTint(tint, of: id); save() }
 
     /// The name under an icon: the user's own, or what tells it apart from the app's first icon. nil when the
     /// icon alone is clear enough, as for that first one: it looks the same however many there are.
@@ -1517,7 +1517,9 @@ final class Clan: ObservableObject {
     /// Where the divider would be if it were let go at `p`, and how much the first one would get.
     func divider(at p: CGPoint) -> (share: CGFloat, frame: CGRect)? {
         guard let pair, mate != nil else { return nil }
-        let share = Split.share(at: p, in: area, stacked: pair.isStacked)
+        // The line stops where one of the two gets no smaller.
+        let known = fittings[[pair.first, pair.second]].flatMap { $0.isStacked == pair.isStacked ? $0.least : nil } ?? (0, 0)
+        let share = Split.share(at: p, in: area, stacked: pair.isStacked, least: known)
         let f = Fitting(in: area, share: share, stacked: pair.isStacked, room: area)
         return (share, Split.divider(in: rested.first.union(rested.second), after: f.first, before: f.second, stacked: pair.isStacked))
     }
@@ -1827,7 +1829,7 @@ final class Clan: ObservableObject {
     /// have taken. Runs on `queue`.
     private static func lay(_ one: AXUIElement, _ two: AXUIElement, _ f: inout Fitting) -> (first: CGRect, second: CGRect) {
         var a = AX.frame(one) ?? f.first, b = AX.frame(two) ?? f.second
-        for _ in 0..<5 {
+        for _ in 0..<Fitting.tries {
             // The one that grows goes first, or what is behind them would show between the two.
             if f.first.width * f.first.height > a.width * a.height { AX.setFrame(one, f.first); AX.setFrame(two, f.second) }
             else { AX.setFrame(two, f.second); AX.setFrame(one, f.first) }
@@ -2388,13 +2390,14 @@ extension Clan {
             guard let id = Bundle(path: p)?.bundleIdentifier else { continue }
             state.add(Member(bundleID: id, name: id, path: p))
         }
+        state.rename(to: "Website relaunch")
         if let m = state.members.first { state.rename(m.id, to: "Work") }
         titles = ["com.apple.MobileSMS": "Family", "com.apple.Notes": "Shopping list"]
         if let m = state.members.last { // two windows of one app
             state.setTitle("To-do list", of: m.id)
             state.add(Member(bundleID: m.bundleID, name: m.name, path: m.path, key: "2", title: "main.swift — app_clan"))
         }
-        state.tint = .green
+        for (m, tint) in zip(state.members, [IconColor.green, nil, .orange]) { state.setTint(tint, of: m.id) }
         runningIDs = Set(state.members.dropLast().map(\.id))
         activeID = state.members.first?.id
         if state.members.count > 1 { badges = [state.members[1].id: "3"] }

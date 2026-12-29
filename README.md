@@ -38,6 +38,9 @@ System Settings → General → Language & Region → Applications. Tên menu tr
 
 ## Dùng
 
+Chức năng chia làm hai chỗ: **bấm chuột phải vào icon hoặc tab** cho những gì thuộc về riêng app đó (tên, màu, ghép cạnh nhau, cửa sổ, bỏ khỏi
+nhóm); **⋯** cho nhóm và App Clan (tên nhóm, vị trí danh sách, mở, đóng, xoá nhóm, tìm, cài đặt).
+
 - **Thêm app:** kéo app từ Finder vào thanh, hoặc bấm ô **+** ngay sau app cuối. App mới hiện đúng chỗ ô đó, ô **+** lùi thêm một chỗ.
   App đang mở thì kéo luôn cửa sổ của nó, bằng thanh tiêu đề, vào danh sách; danh sách sáng lên là thả được.
 - **Chuyển app:** bấm icon, hoặc ⌃⌥1…⌃⌥9. ⌃⌥Tab sang app kế tiếp, ⌃⌥⇧Tab về app trước, bỏ qua app chưa chạy hoặc chưa được cấp quyền.
@@ -51,6 +54,8 @@ System Settings → General → Language & Region → Applications. Tên menu tr
   hình, nơi macOS chỉ hiện cửa sổ trên một màn, nhóm có thể trượt thêm một đoạn về phía màn đó.
 - **Phóng to:** double click vào header của app đang hiện. App phóng tới sát danh sách; danh sách vẫn hiện.
 - **Đặt tên:** bấm chuột phải vào icon → **Đổi tên…** Tên hiện dưới icon hoặc trên tab; để trống thì dùng lại tên tự động.
+- **Màu icon:** bấm chuột phải vào icon hoặc tab → **Màu icon**. Mỗi icon có màu riêng: nền của icon hoặc tab mang màu đó, vạch chỉ app
+  đang mở cũng vậy. Nhóm đã đặt màu ở bản cũ thì các icon trong nhóm nhận màu đó.
 - **Sắp xếp:** nhấn giữ icon hoặc tab rồi kéo dọc theo danh sách.
 - **Bỏ khỏi nhóm, đóng cửa sổ:** bấm chuột phải vào icon hoặc tab. **Đóng cửa sổ** chỉ đóng cửa sổ của icon đó, các cửa sổ khác của
   app vẫn mở. App cần hỏi gì trước, như lưu file, thì cửa sổ được hiện ra để bạn trả lời. Muốn thoát hẳn app thì bấm ⌘Q khi đang ở app đó.
@@ -113,7 +118,9 @@ Mỗi nhóm có cửa sổ riêng, mở được nhiều nhóm một lúc.
 - **Mở nhóm mới:** bấm **⋯** → **Cửa sổ nhóm mới**, hoặc bấm chuột phải vào icon App Clan trên Dock.
 - **Đóng cửa sổ:** bấm **⋯** → **Đóng cửa sổ nhóm này**. App trong nhóm được hiện lại, danh sách vẫn được giữ; mở lại từ
   menu **⋯** hoặc Dock. Nhóm trống thì bị xoá luôn khi đóng.
-- **Tên và màu:** bấm **⋯** → **Đổi tên nhóm…** hoặc **Màu**. Tên hiện trong menu và Mission Control; màu dùng cho vạch chỉ app đang mở.
+- **Đặt tên nhóm:** bấm **⋯** → **Đổi tên nhóm…** Tên hiện ở đầu danh sách, trước icon hoặc tab đầu tiên, và trong menu,
+  ô tìm, Mission Control. Bấm vào tên để đổi, kéo tên để di chuyển nhóm. Để trống thì nhãn này không hiện. Khi danh sách ở trên mà không
+  đủ chỗ, nhãn nhường chỗ cho tiêu đề các tab.
 - **Xoá hẳn nhóm:** bấm **⋯** → **Xoá nhóm này…**
 - Phím tắt áp dụng cho nhóm dùng gần nhất, ưu tiên nhóm trên Desktop đang xem.
 - Mỗi app, cùng mọi cửa sổ của nó, chỉ thuộc một nhóm. Thêm app đang ở nhóm khác thì app chuyển sang nhóm này; riêng kéo cửa sổ thì không, để tránh kéo nhầm.

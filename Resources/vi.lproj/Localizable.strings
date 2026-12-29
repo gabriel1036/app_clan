@@ -38,8 +38,12 @@
 "Open All Apps" = "Mở tất cả app";
 "Rename Group…" = "Đổi tên nhóm…";
 "Name for this group" = "Đặt tên cho nhóm này";
-"The name appears in menus and in Mission Control. Leave it empty to use the names of the apps again." = "Tên hiện trong menu và Mission Control. Để trống để dùng lại tên các app.";
-"Color" = "Màu";
+"The name appears at the start of the list, in menus and in Mission Control. Leave it empty to use the names of the apps again." = "Tên hiện ở đầu danh sách, trong menu và Mission Control. Để trống để dùng lại tên các app.";
+"Click to rename the group, drag to move it" = "Bấm để đổi tên nhóm, kéo để di chuyển nhóm";
+"Group %@" = "Nhóm %@";
+"Icon Color" = "Màu icon";
+"Allow App Clan to Arrange Its Windows…" = "Cho App Clan xếp cửa sổ của app này…";
+"This Group" = "Nhóm này";
 "None" = "Không có";
 "Red" = "Đỏ";
 "Orange" = "Cam";

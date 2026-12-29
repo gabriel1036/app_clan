@@ -88,9 +88,14 @@ enum AX {
         let now = frame(w)
         guard now != r else { return }
         withoutAnimation(w) {
-            // Position first: macOS clamps size against the screen the window is currently on.
+            // What gets smaller does so first. Moved with its old size it may reach below the screen, and macOS
+            // then leaves it larger than it is asked to be, however often.
+            if let now, now.origin != r.origin, now.height > r.height || now.width > r.width {
+                setSize(w, CGSize(width: min(now.width, r.width), height: min(now.height, r.height)))
+            }
+            // Position before what grows: macOS clamps size against the screen the window is currently on.
             if now?.origin != r.origin { setOrigin(w, r.origin) }
-            guard now?.size != r.size else { return }
+            guard frame(w)?.size != r.size else { return }
             setSize(w, r.size)
             // Once more if the old size or place got in the way of the new one.
             guard let f = frame(w), f != r else { return }
@@ -99,8 +104,14 @@ enum AX {
                 // end right at that edge, but takes a smaller one.
                 if f.height > r.height { setSize(w, CGSize(width: r.width, height: r.height - 8)) }
                 setSize(w, r.size)
+                // One that already reaches below the screen gets no smaller there at all, only further up.
+                let bottom = Clan.screen(containing: r).maxY
+                if let g = frame(w), g.height > r.height + 1, g.maxY > bottom + 1 {
+                    setOrigin(w, CGPoint(x: r.minX, y: r.minY - (g.maxY - bottom)))
+                    setSize(w, r.size)
+                }
             }
-            if f.origin != r.origin { setOrigin(w, r.origin) }
+            if let g = frame(w), g.origin != r.origin { setOrigin(w, r.origin) }
         }
     }
 

@@ -25,6 +25,11 @@ public struct TabRow: Equatable {
         width = min(max(((room - gaps) / n).rounded(.down), Self.narrowest), Self.widest)
         visible = count == 0 ? 0 : min(n * width + gaps, max(room, Self.narrowest))
     }
+
+    /// Whether something as wide as `label` can go before the tabs without costing them their titles.
+    public static func hasRoom(for label: CGFloat, count: Int, in room: CGFloat) -> Bool {
+        count == 0 ? label <= room : TabRow(count: count, room: room - label).showsTitles
+    }
 }
 
 /// One of several blocks of icons on its way to another place among them. Lengths and starts count icons.

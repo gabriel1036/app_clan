@@ -16,7 +16,8 @@ extension ListSide {
     var title: String { self == .left ? String(localized: "Left") : String(localized: "Top") }
 }
 
-/// App Clan's settings (⌘,). What belongs to one group is in that group's ⋯ menu instead.
+/// App Clan's settings (⌘,). What belongs to one group is in that group's ⋯ menu instead,
+/// and what belongs to one app in the menu of its icon.
 final class SettingsWindow {
     private static var window: NSWindow?
 

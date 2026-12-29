@@ -57,7 +57,7 @@ final class MissionStrip {
         let screen = Clan.screen(containing: thumb.frame)
         let count = clan.state.members.count
         let place = Layout.strip(beside: thumb.frame, count: count, in: screen)
-        let view = StripView(members: clan.state.members, activeID: clan.activeID, accent: clan.state.accent, icon: place.icon) { [weak self] in self?.pick($0) }
+        let view = StripView(members: clan.state.members, activeID: clan.activeID, accent: clan.state.accent(of: clan.activeID), icon: place.icon) { [weak self] in self?.pick($0) }
         if view != host.rootView { host.rootView = view }
         let f = Layout.flip(place.frame, primaryHeight: Clan.primaryHeight)
         if panel.frame != f { panel.setFrame(f, display: true) }

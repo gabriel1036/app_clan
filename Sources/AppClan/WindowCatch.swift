@@ -47,7 +47,7 @@ final class WindowCatch {
         }
         guard g !== target else { return }
         target = g
-        if let g, let list = g.shell?.listFrame { sign.show(around: list, color: g.clan.state.tint?.color ?? .controlAccentColor) } else { sign.hide() }
+        if let g, let list = g.shell?.listFrame { sign.show(around: list) } else { sign.hide() }
     }
 
     /// The group whose list is under the mouse, if the window can join it.
@@ -80,9 +80,9 @@ final class WindowCatch {
 /// Outlines a list above everything else: the window being dragged may cover the list itself.
 private final class DropSign {
     private final class Outline: NSView {
-        var color = NSColor.controlAccentColor { didSet { needsDisplay = true } }
         override func draw(_ dirty: NSRect) {
             let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 12, yRadius: 12)
+            let color = NSColor.controlAccentColor
             color.withAlphaComponent(0.25).setFill()
             shape.fill()
             color.setStroke()
@@ -105,8 +105,7 @@ private final class DropSign {
     }()
     private var isShown = false
 
-    func show(around list: NSRect, color: NSColor) {
-        outline.color = color
+    func show(around list: NSRect) {
         panel.setFrame(list, display: true)
         panel.orderFrontRegardless()
         isShown = true

@@ -22,7 +22,7 @@ struct BarView: View {
             }
             .overlay {
                 if dropping {
-                    RoundedRectangle(cornerRadius: 12).stroke(clan.state.accent, lineWidth: 2)
+                    RoundedRectangle(cornerRadius: 12).stroke(Color.accentColor, lineWidth: 2)
                         .padding(reorder.side == .left ? 5 : 3).allowsHitTesting(false)
                 }
             }
@@ -48,6 +48,10 @@ struct BarView: View {
 
     private var column: some View {
         VStack(spacing: 0) {
+            // Outside the scrolling list, like the add button.
+            if let name = clan.state.name {
+                GroupLabel(clan: clan, name: name, size: 9, inset: 3, lines: 2).frame(width: Layout.barWidth - 6).padding(.top, 10)
+            }
             ViewThatFits(in: .vertical) {
                 icons
                 ScrollViewReader { list in
@@ -104,8 +108,15 @@ struct BarView: View {
 
     private func row(_ width: CGFloat) -> some View {
         let locked = !clan.lockedIDs.isEmpty, count = clan.state.members.count
-        let metrics = TabRow(count: count, room: width - 2 * Self.end - Self.add.width - Self.handle - Self.more - (locked ? Self.allow : 0))
+        let room = width - 2 * Self.end - Self.add.width - Self.handle - Self.more - (locked ? Self.allow : 0)
+        let name = clan.state.name, label = name.map { GroupLabel.width($0) + Self.end } ?? 0
+        let named = name != nil && TabRow.hasRoom(for: label, count: count, in: room)
+        let metrics = TabRow(count: count, room: named ? room - label : room)
         return HStack(spacing: 0) {
+            if named, let name {
+                GroupLabel(clan: clan, name: name, size: GroupLabel.tabSize, inset: GroupLabel.tabInset)
+                    .frame(width: GroupLabel.width(name)).padding(.trailing, Self.end)
+            }
             ScrollViewReader { list in
                 ScrollView(.horizontal, showsIndicators: false) { tabs(metrics) }
                     .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
@@ -163,11 +174,46 @@ struct BarView: View {
     @ViewBuilder private func marker(_ id: String?, _ size: CGSize, step: CGFloat, item: CGFloat) -> some View {
         if let id, let i = clan.state.members.firstIndex(where: { $0.id == id }), let b = clan.state.blocks.firstIndex(where: { $0.contains(id) }) {
             let left = reorder.side == .left, start = CGFloat(i) * step + (item - (left ? size.height : size.width)) / 2
-            Capsule().fill(clan.state.accent).frame(width: size.width, height: size.height)
+            Capsule().fill(clan.state.accent(of: id)).frame(width: size.width, height: size.height)
                 .offset(x: left ? 0 : start, y: left ? start : 0)
                 .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: id)
                 .modifier(Shift(by: reorder.shift(b, id: clan.state.blocks[b].id), side: reorder.side, instant: reorder.held && reorder.id == clan.state.blocks[b].id))
         }
+    }
+}
+
+/// The name the user gave the group, before its first icon or tab, as browsers show it. A click changes it; a
+/// drag moves the group, as from any other spot that is not an icon, see `ShellPanel`.
+private struct GroupLabel: View {
+    let clan: Clan
+    let name: String
+    let size: CGFloat, inset: CGFloat
+    var lines = 1
+    @State private var pointer = PointerWatch.State()
+    static let tabSize: CGFloat = 11, tabInset: CGFloat = 8
+    private static let widest: CGFloat = 120
+
+    /// In a row of tabs. A longer name is cut.
+    static func width(_ name: String) -> CGFloat {
+        let text = (name as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: tabSize, weight: .semibold)]).width
+        return min(text.rounded(.up) + 2 * tabInset + 1, widest)
+    }
+
+    var body: some View {
+        Button { RunLoop.main.soon(clan.askForName) } label: {
+            Text(verbatim: name).font(.system(size: size, weight: .semibold)).lineLimit(lines).truncationMode(.tail).multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(.primary.opacity(pointer.inside ? 0.95 : 0.7))
+                .padding(.horizontal, inset).padding(.vertical, 3)
+                .frame(maxWidth: .infinity)
+                .background(.primary.opacity(pointer.inside ? 0.16 : 0.09), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background { PointerWatch { pointer = $0 } }
+        .help([name, String(localized: "Click to rename the group, drag to move it")].joined(separator: "\n"))
+        .accessibilityLabel(Text("Group \(name)"))
+        .accessibilityHint(Text("Rename Group…"))
     }
 }
 
@@ -303,6 +349,11 @@ struct MemberButton: View {
             VStack(spacing: 1) {
                 Image(nsImage: NSWorkspace.shared.icon(forFile: member.path))
                     .resizable().frame(width: Self.icon, height: Self.icon)
+                    .background {
+                        if let tint = member.tint {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color(nsColor: tint.color).opacity(0.45)).padding(-1)
+                        }
+                    }
                 if let caption {
                     let cut = member.cut(caption)
                     Text(caption).font(.system(size: 10)).lineLimit(1).minimumScaleFactor(cut == .middle ? 0.85 : 1).truncationMode(cut)
@@ -354,6 +405,9 @@ private struct TabButton: View {
             .frame(width: width, height: 28)
             .overlay(alignment: .topTrailing) { if !showsTitle, let badge { Badge(text: badge, size: 8) } }
             .background(.primary.opacity(active ? 0.1 : shown || pointer.inside ? 0.05 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background {
+                if let tint = member.tint { RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: tint.color).opacity(0.28)) }
+            }
             .opacity(clan.runningIDs.contains(member.id) ? 1 : 0.5)
             .frame(height: ListSide.top.thickness)
             .contentShape(Rectangle())
@@ -377,7 +431,7 @@ private struct TabButton: View {
 private struct Badge: View {
     let text: String, size: CGFloat
     var body: some View {
-        Text(verbatim: text).font(.system(size: size, weight: .bold)).foregroundStyle(.white).lineLimit(1)
+        Text(verbatim: text).font(.system(size: size, weight: .bold)).foregroundStyle(.white).lineLimit(1).fixedSize()
             .padding(.horizontal, size / 2).padding(.vertical, 1).background(.red, in: Capsule())
     }
 }
@@ -390,7 +444,8 @@ private struct Lock: View {
     }
 }
 
-/// What an icon and a tab have in common besides showing their app.
+/// What an icon and a tab have in common besides showing their app. Its menu holds everything about this one
+/// app or window; what is about the group or App Clan itself is in `MoreMenu`.
 private struct MemberActions: ViewModifier {
     @ObservedObject var clan: Clan
     let member: Member
@@ -418,7 +473,18 @@ private struct MemberActions: ViewModifier {
         .accessibilityAction(named: left ? Text("Move Up") : Text("Move Left")) { clan.move(member.id, by: -1) }
         .accessibilityAction(named: left ? Text("Move Down") : Text("Move Right")) { clan.move(member.id, by: 1) }
         .contextMenu {
+            if clan.lockedIDs.contains(member.id) {
+                Button("Allow App Clan to Arrange Its Windows…") { AX.canControl([member.bundleID], ask: true) }
+                Divider()
+            }
             Button("Rename…") { RunLoop.main.soon(rename) }
+            Picker("Icon Color", selection: Binding(get: { member.tint }, set: { clan.setTint($0, of: member.id) })) {
+                Text("None").tag(IconColor?.none)
+                ForEach(IconColor.allCases) { c in
+                    Label { Text(verbatim: c.title) } icon: { Image(nsImage: c.dot) }.tag(IconColor?.some(c))
+                }
+            }
+            .pickerStyle(.menu)
             Divider()
             sideBySide
             let more = clan.freeWindows.filter { $0.bundleID == member.bundleID }
@@ -473,8 +539,21 @@ private extension MemberActions {
     }
 }
 
-/// nil when the user cancels. `instead`: what is used when the name is left empty.
+private extension Clan {
+    /// Lets the user name the group.
+    func askForName() {
+        var unnamed = state
+        unnamed.rename(to: "")
+        let name = askName(state.name, instead: unnamed.title, title: String(localized: "Name for this group"),
+                           info: String(localized: "The name appears at the start of the list, in menus and in Mission Control. Leave it empty to use the names of the apps again."),
+                           icon: nil)
+        if let name { renameGroup(to: name) }
+    }
+}
+
+/// nil when the user cancels, or has not answered another dialog yet. `instead`: what is used when the name is left empty.
 private func askName(_ name: String?, instead: String, title: String, info: String, icon: NSImage?) -> String? {
+    guard !Dialog.showOpenOne() else { return nil }
     let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
     field.stringValue = name ?? ""
     field.placeholderString = instead
@@ -490,11 +569,13 @@ private func askName(_ name: String?, instead: String, title: String, info: Stri
 }
 
 extension ClanState {
-    /// Marks the app in use.
-    var accent: Color { tint.map { Color(nsColor: $0.color) } ?? .accentColor }
+    /// Marks the app in use, in the colour of its icon if it has one.
+    func accent(of id: String?) -> Color {
+        members.first { $0.id == id }?.tint.map { Color(nsColor: $0.color) } ?? .accentColor
+    }
 }
 
-extension GroupColor {
+extension IconColor {
     var color: NSColor {
         switch self {
         case .red: .systemRed
@@ -577,43 +658,38 @@ private struct AddMenu: View {
     }
 }
 
-/// Everything about the group itself and its window.
+/// Everything about the group itself, and then about App Clan as a whole. Nothing about a single app: that is
+/// in the menu of its icon, see `MemberActions`.
 private struct MoreMenu: View {
     @ObservedObject var clan: Clan
     @ObservedObject var groups: Groups
     var body: some View {
         Menu {
-            Button("New Group Window") { later { groups.new() } }
-            let closed = groups.all.filter { !$0.isOpen }
-            if !closed.isEmpty {
-                Menu("Reopen Group") {
-                    ForEach(closed) { g in Button(g.clan.state.title) { later { groups.show(g) } } }
+            Section(clan.state.name ?? String(localized: "This Group")) {
+                Button("Rename Group…") { later(clan.askForName) }
+                Picker("List Position", selection: Binding(get: { clan.state.side }, set: { side in later { clan.setSide(side) } })) {
+                    ForEach(ListSide.allCases) { Text(verbatim: $0.title).tag($0) }
+                }
+                Button("Open All Apps", action: clan.openAll).disabled(!clan.canOpenMore)
+                if let g = groups.group(of: clan) {
+                    Button("Close This Group Window") { later { groups.close(g) } }
+                    Button("Delete This Group…") { later { confirmDelete(g) } }
                 }
             }
-            Divider()
-            Button("Find App or Window…") { later { SearchPanel.show(groups) } }
-            Button("Open All Apps", action: clan.openAll).disabled(!clan.canOpenMore)
-            Button("Rename Group…") { later(rename) }
-            Picker("Color", selection: Binding(get: { clan.state.tint }, set: clan.setTint)) {
-                Text("None").tag(GroupColor?.none)
-                ForEach(GroupColor.allCases) { c in
-                    Label { Text(verbatim: c.title) } icon: { Image(nsImage: c.dot) }.tag(GroupColor?.some(c))
+            Section("App Clan") {
+                Button("New Group Window") { later { groups.new() } }
+                let closed = groups.all.filter { !$0.isOpen }
+                if !closed.isEmpty {
+                    Menu("Reopen Group") {
+                        ForEach(closed) { g in Button(g.clan.state.title) { later { groups.show(g) } } }
+                    }
                 }
+                Button("Find App or Window…") { later { SearchPanel.show(groups) } }
+                if !clan.canReadDock {
+                    Button("Show Unread Counts (needs permission for the Dock)") { AX.canControl([AX.dockID], ask: true) }
+                }
+                Button("Settings…") { later(SettingsWindow.show) }
             }
-            Picker("List Position", selection: Binding(get: { clan.state.side }, set: { side in later { clan.setSide(side) } })) {
-                ForEach(ListSide.allCases) { Text(verbatim: $0.title).tag($0) }
-            }
-            if let g = groups.group(of: clan) {
-                Divider()
-                Button("Close This Group Window") { later { groups.close(g) } }
-                Button("Delete This Group…") { later { confirmDelete(g) } }
-            }
-            if !clan.canReadDock {
-                Divider()
-                Button("Show Unread Counts (needs permission for the Dock)") { AX.canControl([AX.dockID], ask: true) }
-            }
-            Divider()
-            Button("Settings…") { later(SettingsWindow.show) }
         } label: { Image(systemName: "ellipsis") }
             .menuStyle(.button).buttonStyle(BarButtonStyle()).menuIndicator(.hidden).fixedSize()
             .help("This group, other groups and settings")
@@ -623,16 +699,8 @@ private struct MoreMenu: View {
     /// After the menu is done: closing takes away the view the menu belongs to.
     private func later(_ action: @escaping () -> Void) { RunLoop.main.soon(action) }
 
-    private func rename() {
-        var unnamed = clan.state
-        unnamed.rename(to: "")
-        let name = askName(clan.state.name, instead: unnamed.title, title: String(localized: "Name for this group"),
-                           info: String(localized: "The name appears in menus and in Mission Control. Leave it empty to use the names of the apps again."),
-                           icon: nil)
-        if let name { clan.renameGroup(to: name) }
-    }
-
     private func confirmDelete(_ g: Group) {
+        guard !Dialog.showOpenOne() else { return }
         if !g.clan.state.members.isEmpty {
             let alert = NSAlert()
             alert.messageText = String(localized: "Delete the group “\(g.clan.state.title)”?")

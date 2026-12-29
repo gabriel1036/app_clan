@@ -13,6 +13,13 @@ public struct Member: Codable, Equatable, Identifiable {
     /// Which of its app's icons it is, from the second one on. It stays the same, so that no icon changes its
     /// name because another one comes, goes or moves.
     public fileprivate(set) var number: Int?
+    /// As text: a colour from a later version must not make the file unreadable.
+    private var color: String?
+    /// Given by the user, to tell icons apart.
+    public fileprivate(set) var tint: IconColor? {
+        get { color.flatMap(IconColor.init) }
+        set { color = newValue?.rawValue }
+    }
     private var automatic: Bool?
     /// App Clan has added it by itself, for a new window.
     public fileprivate(set) var isAutomatic: Bool {
@@ -36,8 +43,8 @@ public struct Member: Codable, Equatable, Identifiable {
     }
 }
 
-/// The colours a group can be given.
-public enum GroupColor: String, CaseIterable, Identifiable {
+/// The colours an icon can be given.
+public enum IconColor: String, CaseIterable, Identifiable {
     case red, orange, yellow, green, blue, purple, pink, gray
     public var id: Self { self }
 }
@@ -49,13 +56,9 @@ public struct ClanState: Codable, Equatable {
     public var frame: CGRect?
     /// Given by the user.
     public private(set) var name: String?
-    /// As text: a colour from a later version must not make the file unreadable.
+    /// Up to 0.5.1 the whole group had one colour; `update` hands it on to the icons.
     private var color: String?
-    public var tint: GroupColor? {
-        get { color.flatMap(GroupColor.init) }
-        set { color = newValue?.rawValue }
-    }
-    /// Which side the app list is on; as text for the same reason, and absent for the left one.
+    /// Which side the app list is on; as text for the same reason as an icon's colour, and absent for the left one.
     private var position: String?
     public var side: Layout.Side {
         get { position.flatMap(Layout.Side.init) ?? .left }
@@ -109,6 +112,10 @@ public struct ClanState: Codable, Equatable {
                 members[i].isAutomatic = m.customName == nil && addsWindows(of: app)
             }
         }
+        if let tint = color.flatMap(IconColor.init) {
+            for i in members.indices where members[i].tint == nil { members[i].tint = tint }
+        }
+        color = nil
         guard let old = pair else { return }
         pair = nil
         show(old.second, beside: old.first)
@@ -175,6 +182,11 @@ public struct ClanState: Codable, Equatable {
     public mutating func rename(_ id: String, to name: String) {
         guard let i = members.firstIndex(where: { $0.id == id }) else { return }
         members[i].customName = Self.trimmed(name)
+    }
+
+    /// nil takes the colour away.
+    public mutating func setTint(_ tint: IconColor?, of id: String) {
+        if let i = members.firstIndex(where: { $0.id == id }) { members[i].tint = tint }
     }
 
     /// Names the group itself; an empty name brings back the automatic one.

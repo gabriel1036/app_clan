@@ -68,7 +68,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let item = menu.addItem(withTitle: g.clan.state.title, action: #selector(showGroup(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = g
-            item.image = g.clan.state.tint?.dot
             item.state = g.isOpen ? .on : .off
         }
     }

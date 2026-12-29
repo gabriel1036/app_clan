@@ -427,20 +427,53 @@ final class CoreTests: XCTestCase {
         XCTAssertNil(s.members[0].customName)
     }
 
-    func testGroupNameAndColor() throws {
+    func testGroupName() throws {
         var s = ClanState()
         s.rename(to: " Work\n")
         XCTAssertEqual(s.title, "Work") // also while it is empty
         s.add(Member(bundleID: "a", name: "A", path: "/"))
-        s.tint = .green
         XCTAssertEqual(s.title, "Work")
         let read = try JSONDecoder().decode(ClanState.self, from: JSONEncoder().encode(s))
         XCTAssertEqual(read, s)
-        XCTAssertEqual(read.tint, .green)
         s.rename(to: "  ")
-        s.tint = nil
         XCTAssertNil(s.name)
         XCTAssertEqual(s.title, "A")
+    }
+
+    func testIconColor() throws {
+        var s = ClanState()
+        for id in ["a", "b"] { s.add(Member(bundleID: id, name: id, path: "/")) }
+        s.setTint(.green, of: "a")
+        s.setTint(.red, of: "missing")
+        XCTAssertEqual(s.members.map(\.tint), [.green, nil])
+        XCTAssertEqual(try JSONDecoder().decode(ClanState.self, from: JSONEncoder().encode(s)), s)
+        s.setTint(nil, of: "a")
+        XCTAssertNil(s.members[0].tint)
+    }
+
+    func testColorOfTheGroupGoesToItsIcons() throws {
+        let store = ClanStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json"))
+        defer { try? store.delete() }
+        func load(_ color: String) throws -> ClanState? {
+            try Data(#"{"color":"\#(color)","members":[{"bundleID":"a","name":"A","path":"/"},{"bundleID":"b","name":"B","path":"/","color":"red"}]}"#.utf8)
+                .write(to: store.url)
+            return try store.load()
+        }
+        var s = try XCTUnwrap(load("green"))
+        XCTAssertEqual(s.members.map(\.tint), [.green, .red])
+        // Once only: a colour taken away does not come back.
+        s.setTint(nil, of: "a")
+        try store.save(s)
+        XCTAssertEqual(try store.load()?.members.map(\.tint), [nil, .red])
+        XCTAssertEqual(try load("teal")?.members.map(\.tint), [nil, .red])
+    }
+
+    func testNameOfTheGroupLeavesTheTabsTheirTitles() {
+        XCTAssertTrue(TabRow.hasRoom(for: 100, count: 3, in: 400))
+        XCTAssertFalse(TabRow.hasRoom(for: 100, count: 3, in: 300)) // 66 points for each tab
+        XCTAssertFalse(TabRow.hasRoom(for: 100, count: 9, in: 400)) // only icons as it is
+        XCTAssertTrue(TabRow.hasRoom(for: 100, count: 0, in: 100))
+        XCTAssertFalse(TabRow.hasRoom(for: 100, count: 0, in: 90))
     }
 
     func testListPosition() throws {
@@ -452,8 +485,8 @@ final class CoreTests: XCTestCase {
     }
 
     func testUnknownValuesDoNotSpoilTheFile() throws {
-        let s = try JSONDecoder().decode(ClanState.self, from: Data(#"{"color":"teal","members":[],"name":"x","position":"right"}"#.utf8))
-        XCTAssertNil(s.tint)
+        let s = try JSONDecoder().decode(ClanState.self, from: Data(#"{"color":"teal","members":[{"bundleID":"a","name":"A","path":"/","color":"teal"}],"name":"x","position":"right"}"#.utf8))
+        XCTAssertNil(s.members[0].tint)
         XCTAssertEqual(s.side, .left)
         XCTAssertEqual(s.title, "x")
     }
@@ -507,7 +540,6 @@ final class CoreTests: XCTestCase {
         var s = try JSONDecoder().decode(ClanState.self, from: old)
         XCTAssertFalse(s.isClosed)
         XCTAssertNil(s.name)
-        XCTAssertNil(s.tint)
         XCTAssertEqual(s.side, .left)
         XCTAssertEqual(s.members.map(\.id), ["a"])
         s.isClosed = true
@@ -781,6 +813,61 @@ final class CoreTests: XCTestCase {
         r = pull(true) { $0.size.width += 5000 }
         XCTAssertEqual(r.area, area)
         XCTAssertEqual(Fitting(in: r.area, share: r.share, stacked: false, room: screen).second.width, Split.least)
+    }
+
+    /// Seen with Termius, never lower than 440 points, above Terminal, whose window goes by lines of 14 points:
+    /// asked for 704 it took 707, which is no reason to believe that it cannot get smaller.
+    func testRoundingUpIsNotALeastSize() {
+        func lines(_ x: CGFloat) -> CGFloat { 147 + ((x - 147) / 14).rounded() * 14 }
+        func atLeast(_ least: CGFloat) -> (CGFloat) -> CGFloat { { max($0, least) } }
+        func ends(_ area: CGRect, _ share: CGFloat, stacked: Bool = true, _ one: (CGFloat) -> CGFloat, _ two: (CGFloat) -> CGFloat) -> (first: CGRect, second: CGRect, area: CGRect) {
+            var f = Fitting(in: area, share: share, stacked: stacked, room: area)
+            func take(_ r: CGRect, _ size: (CGFloat) -> CGFloat) -> CGRect {
+                CGRect(origin: r.origin, size: stacked ? CGSize(width: r.width, height: size(r.height)) : CGSize(width: size(r.width), height: r.height))
+            }
+            for _ in 0..<Fitting.tries { if !f.learn(take(f.first, one).size, take(f.second, two).size) { break } }
+            return (take(f.first, one), take(f.second, two), f.area)
+        }
+        let screen = CGRect(x: 52, y: 30, width: 1868, height: 1050)
+        let seen = ends(screen, 0.32419547079856975, atLeast(440), lines)
+        XCTAssertEqual(seen.first.height, 440)
+        XCTAssertEqual(seen.area, screen)
+        XCTAssertLessThanOrEqual(seen.second.maxY, screen.maxY)
+        XCTAssertGreaterThan(seen.second.maxY, screen.maxY - 15)
+        for height in stride(from: CGFloat(900), through: 1100, by: 1) {
+            for share in [0.2, 0.32, 0.5, 0.7, 0.85] {
+                let area = CGRect(x: 52, y: 30, width: 1868, height: height)
+                for r in [ends(area, share, atLeast(440), lines), ends(area, share, lines, atLeast(440)), ends(area, share, atLeast(300), lines)] {
+                    XCTAssertEqual(r.area, area, "\(height) \(share)")
+                    XCTAssertLessThanOrEqual(r.second.maxY, area.maxY + 1, "\(height) \(share)")
+                    XCTAssertGreaterThan(r.second.maxY, area.maxY - 30, "\(height) \(share)")
+                    XCTAssertGreaterThanOrEqual(r.second.minY, r.first.maxY, "\(height) \(share)")
+                }
+            }
+        }
+        // Seen with the divider: at least 720 points wide, beside a terminal that goes by characters. The group grew to 1952.
+        let wide = CGRect(x: 52, y: 33, width: 1460, height: 600)
+        for percent in 5...95 {
+            let r = ends(wide, CGFloat(percent) / 100, stacked: false, atLeast(720)) { max(20 + (($0 - 20) / 7).rounded() * 7, 200) }
+            XCTAssertEqual(r.area, wide, "\(percent)")
+            XCTAssertLessThanOrEqual(r.second.maxX, wide.maxX + 1, "\(percent)")
+            XCTAssertGreaterThan(r.second.maxX, wide.maxX - 16, "\(percent)")
+        }
+        // The next drag stops there.
+        var f = Fitting(in: wide, share: 0.2, stacked: false, room: wide)
+        while f.learn(CGSize(width: max(f.first.width, 720), height: 600), f.second.size) {}
+        XCTAssertEqual(f.least.first, 720)
+        f = Fitting(in: wide, share: 0.7, stacked: false, room: wide, known: f)
+        XCTAssertFalse(f.learn(f.first.size, f.second.size))
+        XCTAssertEqual(f.least.first, 720) // still known
+        var smaller = Fitting(in: wide, share: 0.4, stacked: false, room: wide, known: f)
+        XCTAssertFalse(smaller.learn(smaller.first.size, smaller.second.size))
+        XCTAssertEqual(smaller.least.first, 0) // it gets smaller after all
+        XCTAssertEqual(Split.share(at: CGPoint(x: 300, y: 100), in: wide, stacked: false, least: f.least) * (wide.width - Split.gap), 720, accuracy: 0.01)
+        XCTAssertEqual(Split.share(at: CGPoint(x: 300, y: 100), in: wide, stacked: false, least: (720, 800)), Split.share(at: CGPoint(x: 300, y: 100), in: wide, stacked: false))
+        // Really no smaller, if only by a few points: then there is no way but to take more room.
+        let both = ends(CGRect(x: 52, y: 30, width: 900, height: 700), 0.5, atLeast(355), atLeast(350))
+        XCTAssertEqual([both.first.height, both.second.height, both.area.height], [355, 350, 713])
     }
 
     func testWhatHappensToOneWindowHappensToBoth() {
