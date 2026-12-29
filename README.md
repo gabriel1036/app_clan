@@ -30,7 +30,7 @@ System Settings → General → Language & Region → Applications.
 | Open every app in the group | **⋯** → **Open All Apps** |
 | Drop a file into another app | Hold the file over its icon for half a second, then drop it in the window |
 | Move the group | Drag an empty part of the list, or the app window itself |
-| Zoom | Double-click the app's title bar; the list stays visible |
+| Zoom | Double-click the app's title bar; the list stays visible. Double-click again to go back |
 | Reorder | Press and hold an icon or tab, then drag |
 | Rename, color, remove or close a window | Right-click the icon or tab |
 | Put the list on the left or on top | **⋯** → **List Position** |
@@ -83,7 +83,7 @@ Everything is stored in `~/Library/Application Support/AppClan/`, one file per g
 If a group file is damaged, App Clan tells you, keeps it under a name like `clan-damaged.json` and opens an empty group instead.
 To restore a repaired file, quit App Clan and give the file its old name back.
 
-Quitting App Clan shows all grouped apps again. After a crash, the next launch restores the apps and windows it had hidden.
+Quitting App Clan shows the grouped apps it has hidden; those you hid yourself stay hidden. After a crash, the next launch restores the apps and windows it had hidden.
 
 ## Limitations
 

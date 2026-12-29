@@ -112,7 +112,7 @@ Cách chạy: **M** chạy tự động được bằng cửa sổ thật và ch
 | F-GEO-03 | P1 | M | Kéo khuất một phần ra ngoài màn hình | Nằm yên ở chỗ thả |
 | F-GEO-04 | P0 | M | Kéo cạnh cửa sổ để đổi cỡ, chuyển sang app khác rồi quay lại | Mọi app dùng cỡ mới |
 | F-GEO-05 | P0 | M | Double click header | App phóng tới sát danh sách; danh sách vẫn thấy |
-| F-GEO-06 | P1 | M | Phóng to rồi double click lần nữa **[Chốt 4]** | Về đúng vị trí và cỡ trước khi phóng to |
+| F-GEO-06 | P1 | M | Phóng to rồi double click lần nữa; làm lại nhưng chuyển sang app khác giữa hai lần **[Chốt 4]** | Về đúng vị trí và cỡ trước khi phóng to; app tự khôi phục cỡ của nó thì nhóm không bị thu lại |
 | F-GEO-07 | P1 | M | Chuyển sang C rồi về B | C giữ cỡ riêng, danh sách co theo; B về lại cỡ nhóm, không nhỏ dần sau 10 lần |
 
 ### 3.5 Tên, sắp xếp, bỏ, đóng
@@ -121,7 +121,7 @@ Cách chạy: **M** chạy tự động được bằng cửa sổ thật và ch
 |---|---|---|---|---|
 | F-ICO-01 | P1 | M | **Đổi tên…** thành "Ghi chú", rồi để trống | Hiện tên mới; để trống thì về tên tự động |
 | F-ICO-02 | P1 | M | Nhấn giữ icon, kéo lên đầu | Thứ tự đổi, ⌃⌥1 theo thứ tự mới, vẫn đúng sau khi mở lại App Clan |
-| F-ICO-03 | P0 | M | Bỏ B khỏi nhóm khi B đang ẩn | Icon mất, B vẫn chạy và **hiện lại được** |
+| F-ICO-03 | P0 | M | Bỏ B khỏi nhóm khi B đang ẩn | Icon mất, B vẫn chạy và **hiện lại được**; trong vòng 1 giây cửa sổ B không còn chen giữa danh sách và cửa sổ của nhóm |
 | F-ICO-04 | P0 | M | `a1`, `a2` có icon riêng; **Đóng cửa sổ** ở `a1` | Chỉ `a1` đóng, `a2` còn nguyên |
 | F-ICO-05 | P0 | M | **Đóng cửa sổ** khi `a1` có nội dung chưa lưu | Cửa sổ hiện ra để trả lời; bấm Cancel thì cửa sổ và nội dung còn nguyên |
 | F-ICO-06 | P1 | M | ⌘Q khi đang ở B | Chỉ B thoát, icon B còn, nhóm chạy tiếp |
@@ -319,5 +319,5 @@ Người dùng chốt ngày 2026-12-28. README chưa ghi các điểm này và c
 | 2 | File cấu hình hỏng thì làm gì? | N-22 | Đổi tên file hỏng để giữ lại, báo người dùng, mở nhóm trống |
 | 3 | App đã bị gỡ khỏi máy thì icon ra sao? | S-08 | Icon mờ, bấm vào thì báo và cho bỏ |
 | 4 | Double click lần hai có trả về khung cũ không? | F-GEO-06 | Có |
-| 5 | Bạn tự ⌘H một app **trong nhóm** rồi thoát App Clan: hiện lại hay giữ ẩn? README nói cả "mọi app trong nhóm được hiện lại" lẫn "app do bạn tự ẩn thì giữ nguyên" (câu sau nói về crash) | X-12 | Giữ ẩn ở cả hai trường hợp |
+| 5 | Bạn tự ⌘H một app **trong nhóm** rồi thoát App Clan: hiện lại hay giữ ẩn? README trước đây nói cả hai, nay chỉ còn ý bên phải | X-12 | Giữ ẩn ở cả hai trường hợp |
 | 6 | Có hỗ trợ VoiceOver không? | N-23 | Có, ít nhất là tên và trạng thái của mỗi nút |

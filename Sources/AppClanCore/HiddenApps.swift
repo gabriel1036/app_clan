@@ -24,6 +24,9 @@ public final class HiddenApps {
         if pids.removeValue(forKey: bundleID) != nil { try save() }
     }
 
+    /// Whether App Clan has hidden this run of the app, and not the user.
+    public func contains(_ bundleID: String, pid: Int32) -> Bool { pids[bundleID] == pid }
+
     /// There is no file while nothing is hidden.
     private func save() throws {
         if pids.isEmpty {

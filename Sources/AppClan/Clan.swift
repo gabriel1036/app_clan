@@ -122,7 +122,7 @@ final class Clan: ObservableObject {
     /// The place both were asked to fill, and where they came to rest, the left or upper one first.
     private var area = CGRect.zero
     private var rested = (first: CGRect.zero, second: CGRect.zero)
-    /// The group's place before one of the two was zoomed.
+    /// The group's place before its window, or one of the two, was zoomed.
     private var beforeZoom: CGRect?
     /// The two are being put in place, or are about to be.
     private var arranging = false
@@ -272,9 +272,12 @@ final class Clan: ObservableObject {
         guard new != side, !dragging else { return }
         let turn = {
             guard !self.dragging else { return }
-            let group = Layout.group(around: self.targetFrame, self.side)
+            let old = self.side
+            func turned(_ f: CGRect) -> CGRect { Self.resting(Layout.window(in: Layout.group(around: f, old), new), new) }
+            let frame = turned(self.targetFrame)
+            self.beforeZoom = self.beforeZoom.map(turned)
             self.state.side = new
-            self.state.frame = Self.resting(Layout.window(in: group, new), new)
+            self.state.frame = frame
             self.save()
             guard let id = self.activeID, self.window != nil else { self.placeShell?(self.targetFrame, false, false); return }
             self.select(id, covered: false) // also brings the shell back into sight
@@ -450,7 +453,10 @@ final class Clan: ObservableObject {
             if let app, app.isHidden, !isShownApp(m.bundleID) { putAway(app, m.bundleID) }
         }
         let sibling = state.members(of: m.bundleID).first { bound[$0.id] != nil }
-        if state.members(of: m.bundleID).isEmpty { app.map(unhide) }
+        if state.members(of: m.bundleID).isEmpty, let app {
+            if app.isHidden { checkOrderSoon() }
+            unhide(app)
+        }
         if let mate, let active = activeID, [mate.id, active].contains(id) {
             if quietly { goOn(without: id); return refreshWindows() }
             return select(id == active ? mate.id : active)
@@ -694,7 +700,7 @@ final class Clan: ObservableObject {
             let goOn = DispatchQueue.main.sync { () -> Bool in
                 guard gen == self.generation else { return false }
                 self.ready = true
-                if !alone || app.isHidden { self.unhide(app) } // or its other windows may come up
+                self.reveal(app, alone: alone)
                 return true
             }
             guard goOn else { return }
@@ -1011,7 +1017,7 @@ final class Clan: ObservableObject {
             guard icons.contains(where: { parked[$0.id] != nil }), let a = app(id) else { continue }
             if !outside.contains(id) {
                 icons.forEach { parked[$0.id] = nil }
-                hide(a, id)
+                if !a.isHidden { hide(a, id) } // or by the user already
                 fitHiddenSoon()
             } else if icons.contains(where: { bound[$0.id] != nil && bound[$0.id] != parked[$0.id] }) { putAway(a, id) }
         }
@@ -1086,17 +1092,25 @@ final class Clan: ObservableObject {
         if let id = app.bundleIdentifier { note { try hidden.remove(id) } }
     }
 
+    /// Before a member is shown: `alone` leaves the app's other windows where they are, which `unhide` would bring up.
+    private func reveal(_ app: NSRunningApplication, alone: Bool) {
+        if !alone || app.isHidden { return unhide(app) }
+        if let id = app.bundleIdentifier { note { try hidden.remove(id) } } // shown by the user meanwhile
+    }
+
     private func note(_ change: () throws -> Void) {
         do { try change() } catch {
             log.error("cannot save what is hidden: \(error.localizedDescription, privacy: .public)")
         }
     }
 
-    /// Called on quit, so no window is left hidden.
+    /// Called on quit, so no window is left hidden. What the user has hidden stays so.
     func showAll() {
         comeBack(Array(parked.keys))
         outsideObserver = nil
-        state.members.forEach { app($0.id).map(unhide) }
+        for id in Set(state.members.map(\.bundleID)) {
+            if let app = app(id), hidden.contains(id, pid: app.processIdentifier) { unhide(app) }
+        }
     }
 
     /// An app has come to the front. Now and then macOS tells so a moment before it counts the app as the one in
@@ -1261,6 +1275,7 @@ final class Clan: ObservableObject {
                 guard self.window == nil else { return self.endDrag(at: target.origin, slide: { _ in 0 }, uncover: uncover) }
                 self.dragging = false
                 self.state.frame = target
+                self.beforeZoom = nil
                 uncover()
                 self.placeShell?(target, false, false)
                 self.stackShell?([])
@@ -1286,6 +1301,7 @@ final class Clan: ObservableObject {
                 self.dragging = false
                 self.ignoreUntil = Date() + 0.3
                 self.state.frame = CGRect(origin: actual.origin, size: self.targetFrame.size)
+                self.beforeZoom = nil
                 self.restingSize = actual.size
                 self.userResized = false
                 self.place(actual, animated: actual.origin != target.origin)
@@ -1306,6 +1322,7 @@ final class Clan: ObservableObject {
         for id in Set(parked.keys.compactMap { member($0)?.bundleID }) { app(id).map { putAway($0, id) } }
         if mate != nil { return arrange(in: area) }
         let f = currentFrame, target = Layout.fit(f, in: Self.screen(containing: f), side)
+        beforeZoom = nil
         state.frame = Layout.fit(CGRect(origin: target.origin, size: targetFrame.size), in: Self.screen(containing: target), side)
         save()
         guard let w = window else { placeShell?(targetFrame, false, true); return }
@@ -1468,16 +1485,34 @@ final class Clan: ObservableObject {
             // Still held by the user: wait, or we would pull the window out of their hand.
             if NSEvent.pressedMouseButtons & 1 != 0 { return self.settleSoon() }
             guard let w = self.window else { return }
-            let behind = self.windowsBehind
+            let behind = self.windowsBehind, clicked = Date() < self.zoomingUntil + 0.5
             self.queue.async {
                 guard !AX.isFullScreen(w), let f = AX.frame(w) else { return }
-                let actual = self.keepOnScreen(w) ?? f
+                let back = DispatchQueue.main.sync { () -> CGRect? in
+                    guard gen == self.generation else { return nil }
+                    let resized = abs(f.width - self.restingSize.width) > 1 || abs(f.height - self.restingSize.height) > 1
+                    let zoom = Layout.zoom(self.targetFrame, before: self.beforeZoom, to: f, resized: resized, clicked: clicked,
+                                           in: Self.screen(containing: f), self.side)
+                    self.beforeZoom = zoom.before
+                    if clicked { self.zoomingUntil = .distantPast } // what still comes belongs to this one
+                    guard let back = zoom.back else { return nil }
+                    self.ignoreUntil = Date() + 0.5
+                    self.state.frame = back
+                    self.restingSize = back.size
+                    self.place(back, animated: true) // side by side with the window
+                    return back
+                }
+                if let back {
+                    if !Shell.calm { Self.slide(w, from: f, to: back) }
+                    AX.setFrame(w, back)
+                }
+                let actual = self.keepOnScreen(w, asked: back) ?? back ?? f
                 Self.align(behind, to: actual)
                 DispatchQueue.main.async {
                     guard gen == self.generation else { return }
                     self.ignoreUntil = Date() + 0.3
                     // Zoomed or tiled by macOS: as deliberate as dragging the edge.
-                    let filled = f.height >= Self.screen(containing: f).height - 2
+                    let filled = back == nil && f.height >= Self.screen(containing: f).height - 2
                     let group = Layout.groupFrame(self.targetFrame.size, before: self.restingSize, after: actual, byUser: self.userResized || filled)
                     self.log.notice("window came to rest at \(Int(actual.width))x\(Int(actual.height)), group is \(Int(group.width))x\(Int(group.height))")
                     self.state.frame = group
@@ -1618,8 +1653,8 @@ final class Clan: ObservableObject {
         let goOn = DispatchQueue.main.sync { () -> Bool in
             guard gen == self.generation else { return false }
             self.ready = true
-            if !alone || me.app.isHidden { self.unhide(me.app) }
-            if !same, !self.isOutside(other.member.id) || other.app.isHidden { self.unhide(other.app) }
+            self.reveal(me.app, alone: alone)
+            if !same { self.reveal(other.app, alone: self.isOutside(other.member.id)) }
             return true
         }
         guard goOn else { return }
@@ -2120,6 +2155,15 @@ final class Clan: ObservableObject {
         let zooms = event.type == .leftMouseDown && event.clickCount == 2 && y < 40
         if zooms { zoomingUntil = Date() + 0.8 }
         if event.type == .leftMouseDown, !zooms, !arranging { follow(number) }
+    }
+
+    /// An app that is shown again may put its windows between ours, and does not tell when.
+    private func checkOrderSoon() {
+        for t in [0.1, 0.25, 0.5, 0.9] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak self] in
+                if let self, !self.dragging { self.checkOrder() }
+            }
+        }
     }
 
     /// Picking the member in Mission Control raises it without telling us, so check now and then.

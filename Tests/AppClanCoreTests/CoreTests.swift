@@ -1059,4 +1059,37 @@ final class CoreTests: XCTestCase {
         u.note(3, failed: true, after: 1)
         XCTAssertFalse(u.skips(3)) // the user is waiting for that one
     }
+
+    func testSecondDoubleClickGoesBack() {
+        let screen = CGRect(x: 0, y: 30, width: 1920, height: 1050), group = CGRect(x: 180, y: 190, width: 880, height: 530)
+        for side in [ListSide.left, .top] {
+            let zoomed = Layout.window(in: screen, side)
+            func zoom(_ g: CGRect, _ before: CGRect?, _ now: CGRect, resized: Bool = true, clicked: Bool = true) -> [CGRect?] {
+                let z = Layout.zoom(g, before: before, to: now, resized: resized, clicked: clicked, in: screen, side)
+                return [z.back, z.before]
+            }
+            XCTAssertEqual(zoom(group, nil, screen), [nil, group])
+            XCTAssertEqual(zoom(group, nil, screen, clicked: false), [nil, group]) // from the menu
+            // The app zooms again, or goes back by itself to a size of its own.
+            XCTAssertEqual(zoom(zoomed, group, screen), [group, nil])
+            XCTAssertEqual(zoom(zoomed, group, CGRect(x: 5, y: 40, width: 700, height: 500)), [group, nil])
+            // Another member has restored its window.
+            XCTAssertEqual(zoom(zoomed, group, screen, clicked: false), [nil, group])
+            // Moved or resized by the user since: nothing to go back to.
+            XCTAssertEqual(zoom(zoomed, group, zoomed.offsetBy(dx: 40, dy: 0), resized: false), [nil, nil])
+            XCTAssertEqual(zoom(zoomed, group, CGRect(x: 60, y: 40, width: 700, height: 500), clicked: false), [nil, nil])
+        }
+    }
+
+    func testOnlyWhatAppClanHasHiddenIsItsToShow() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let hidden = HiddenApps(directory: dir)
+        try hidden.insert("a", pid: 1)
+        XCTAssertTrue(hidden.contains("a", pid: 1))
+        XCTAssertFalse(hidden.contains("a", pid: 2)) // started again since, and hidden by the user
+        XCTAssertFalse(hidden.contains("b", pid: 1))
+        try hidden.remove("a")
+        XCTAssertFalse(hidden.contains("a", pid: 1))
+    }
 }

@@ -163,6 +163,16 @@ public enum Layout {
         return CGRect(x: x, y: y, width: window.maxX - x, height: window.maxY - y)
     }
 
+    /// What a change of the group's only visible window means for zooming. `group`: its place so far, `before`: the one
+    /// before it was zoomed, if it is. `clicked`: after a double click on the title bar, which leads `back` if the group
+    /// is zoomed. The app would only zoom once more, as its window had to make room for the list. Without a click the
+    /// app may just have restored its window, and the group stays zoomed.
+    public static func zoom(_ group: CGRect, before: CGRect?, to now: CGRect, resized: Bool, clicked: Bool,
+                            in screen: CGRect, _ side: ListSide = .left) -> (back: CGRect?, before: CGRect?) {
+        if resized, clicked, let before { return (before, nil) }
+        return (nil, resized && fills(now, screen, side) ? before ?? group : nil)
+    }
+
     /// The frame to remember for the whole group after its visible window went from `before` to
     /// `after`. The position always follows. The size follows only where the user resized the
     /// window: a member that cannot fill the group must not shrink it for the others.
