@@ -634,6 +634,21 @@ final class CoreTests: XCTestCase {
         XCTAssertThrowsError(try store.load())
     }
 
+    func testDamagedFileIsKept() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let store = ClanStore(url: dir.appendingPathComponent("clan-2.json"))
+        for (content, name) in [("{", "clan-2-damaged.json"), ("", "clan-2-damaged-2.json")] {
+            try Data(content.utf8).write(to: store.url)
+            XCTAssertEqual(try store.setAside().lastPathComponent, name)
+            XCTAssertNil(try store.load()) // out of the way
+            XCTAssertTrue(ClanStore.all(in: dir).isEmpty) // not taken for a group
+        }
+        XCTAssertEqual(try String(contentsOf: dir.appendingPathComponent("clan-2-damaged.json"), encoding: .utf8), "{") // the second has not replaced it
+        XCTAssertThrowsError(try store.setAside()) // nothing there
+    }
+
     // MARK: Two members at once
 
     private let area = CGRect(x: 100, y: 60, width: 1008, height: 700)

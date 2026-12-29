@@ -174,6 +174,8 @@ final class Clan: ObservableObject {
     private var zoomingUntil = Date.distantPast
     private var levelCheckPlanned = false, titleCheckPlanned = false, scanPlanned = false
     private var canSave = true
+    /// The group's file if it could not be read, where it is now. It is no longer in the way when `isSetAside`.
+    private(set) var damaged: (file: URL, isSetAside: Bool)?
 
     /// `frame` and `side`: where a new group goes; a saved group knows its place.
     init(store: ClanStore, hidden: HiddenApps, corner: ParkedWindows, frame: CGRect? = nil, side: ListSide = .left) {
@@ -181,9 +183,13 @@ final class Clan: ObservableObject {
         self.hidden = hidden
         self.corner = corner
         do { state = try store.load() ?? ClanState(side: side) } catch {
-            state = ClanState()
-            canSave = false // never overwrite a file we could not read
+            state = ClanState(side: side)
             log.error("cannot read saved group: \(error.localizedDescription, privacy: .public)")
+            do { damaged = (try store.setAside(), true) } catch {
+                canSave = false // never overwrite a file we could not read
+                damaged = (store.url, false)
+                log.error("cannot set the file aside: \(error.localizedDescription, privacy: .public)")
+            }
         }
         if state.frame == nil { state.frame = frame }
     }

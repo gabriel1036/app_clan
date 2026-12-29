@@ -286,6 +286,17 @@ public struct ClanStore {
         return state
     }
 
+    /// Renames a file that cannot be read, so that it is kept as it is while the group is saved anew. Under its new
+    /// name it is not taken for a group. Returns where it is now.
+    public func setAside() throws -> URL {
+        let directory = url.deletingLastPathComponent(), base = url.deletingPathExtension().lastPathComponent + "-damaged"
+        // Moving fails when the name is taken, so an earlier one is never replaced.
+        let free = (1...).lazy.map { directory.appendingPathComponent($0 == 1 ? "\(base).json" : "\(base)-\($0).json") }
+            .first { !FileManager.default.fileExists(atPath: $0.path) }!
+        try FileManager.default.moveItem(at: url, to: free)
+        return free
+    }
+
     public func save(_ state: ClanState) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let enc = JSONEncoder()

@@ -104,3 +104,8 @@
 "No app or window found" = "Không tìm thấy app hay cửa sổ nào";
 "Add to “%@”" = "Thêm vào “%@”";
 "Add New Windows Automatically" = "Tự thêm cửa sổ mới";
+"A saved group could not be read" = "Không đọc được một nhóm đã lưu";
+"Its file is damaged. App Clan has kept it as “%@” and opened an empty group in its place." = "File của nhóm bị hỏng. App Clan đã giữ lại file đó với tên “%@” và mở một nhóm trống thay thế.";
+"The file “%@” cannot be read or renamed. App Clan has opened an empty group in its place, and changes to that group will not be saved." = "Không đọc được và cũng không đổi tên được file “%@”. App Clan đã mở một nhóm trống thay thế, và thay đổi trong nhóm đó sẽ không được lưu.";
+"Show in Finder" = "Hiện trong Finder";
+"OK" = "OK";

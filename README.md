@@ -139,6 +139,7 @@ trong file cấu hình để nhận lại đúng cửa sổ lần sau. Khi bạn
 kết nối mạng. Mọi lời gọi Accessibility nằm trong `Sources/AppClan/AX.swift` và `Clan.swift`.
 
 Cấu hình lưu ở `~/Library/Application Support/AppClan/`, mỗi nhóm một file: `clan.json`, `clan-2.json`…
+File không đọc được thì App Clan báo khi mở, giữ file đó lại với tên như `clan-damaged.json` và mở một nhóm trống thay thế. Muốn dùng lại sau khi đã sửa file: thoát App Clan rồi đổi về tên cũ.
 Khi có app đang bị ẩn, `hidden.json` ghi lại các app đó để hiện lại sau crash. Tương tự, `parked.json` ghi lại các cửa sổ đang nằm ở góc màn hình (không ghi tiêu đề).
 
 ## Giới hạn

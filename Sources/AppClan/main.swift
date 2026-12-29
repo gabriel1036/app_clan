@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         groups.start()
+        RunLoop.main.soon { [weak self] in self?.explainDamaged() }
     }
 
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -115,6 +116,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.addButton(withTitle: String(localized: "Remove Icon"))
         if Dialog.run(alert) == .alertSecondButtonReturn { clan.remove(member.id) }
         clan.focusMember()
+    }
+
+    /// Groups whose file could not be read start empty, which must not look as if App Clan had lost them.
+    private func explainDamaged() {
+        for (file, isSetAside) in groups.all.compactMap(\.clan.damaged) {
+            let alert = NSAlert()
+            alert.messageText = String(localized: "A saved group could not be read")
+            alert.informativeText = isSetAside
+                ? String(localized: "Its file is damaged. App Clan has kept it as “\(file.lastPathComponent)” and opened an empty group in its place.")
+                : String(localized: "The file “\(file.lastPathComponent)” cannot be read or renamed. App Clan has opened an empty group in its place, and changes to that group will not be saved.")
+            alert.addButton(withTitle: String(localized: "OK"))
+            alert.addButton(withTitle: String(localized: "Show in Finder"))
+            if Dialog.run(alert) == .alertSecondButtonReturn { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+        }
     }
 
     private func buildMenu() {
