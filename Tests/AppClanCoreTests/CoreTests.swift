@@ -246,12 +246,13 @@ final class CoreTests: XCTestCase {
     }
 
     func testSearchIgnoresCaseAndAccents() {
+        // Vietnamese on purpose: this is what the search has to cope with.
         XCTAssertEqual(Search.fold("Đồ Án ＡＢ"), "do an ab")
         XCTAssertNotNil(Search.score("do an", names: ["Đồ án tốt nghiệp"]))
         XCTAssertNotNil(Search.score("đồ", names: ["do an"]))
         XCTAssertNil(Search.score("mail x", names: ["Mail"]))
         XCTAssertEqual(Search.score("  ", names: ["Mail"]), 0)
-        XCTAssertEqual(Search.score("mail công việc", names: ["Inbox", "Mail"], more: ["Công việc"]), 4)
+        XCTAssertEqual(Search.score("mail café work", names: ["Inbox", "Mail"], more: ["Café work"]), 4)
     }
 
     func testBestSearchResultComesFirst() {
@@ -417,12 +418,12 @@ final class CoreTests: XCTestCase {
     func testRename() throws {
         var s = ClanState()
         for id in ["a", "b"] { s.add(Member(bundleID: id, name: id, path: "/")) }
-        s.rename("a", to: "  Công việc \n")
+        s.rename("a", to: "  Café work \n")
         s.rename("missing", to: "x")
-        XCTAssertEqual(s.members.map(\.customName), ["Công việc", nil])
-        XCTAssertEqual(s.title, "Công việc, b")
+        XCTAssertEqual(s.members.map(\.customName), ["Café work", nil])
+        XCTAssertEqual(s.title, "Café work, b")
         s.setTitle("window", of: "a") // the window's title changes on its own
-        XCTAssertEqual(try JSONDecoder().decode(ClanState.self, from: JSONEncoder().encode(s)).members[0].customName, "Công việc")
+        XCTAssertEqual(try JSONDecoder().decode(ClanState.self, from: JSONEncoder().encode(s)).members[0].customName, "Café work")
         s.rename("a", to: "  ")
         XCTAssertNil(s.members[0].customName)
     }

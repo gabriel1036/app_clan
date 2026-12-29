@@ -2,7 +2,7 @@ import Foundation
 
 /// Finds apps and windows by what the user types, whatever the case and the accents.
 public enum Search {
-    /// "Đồ án" gives "do an". The system does not count the stroke of đ as an accent.
+    /// Without case, accents and character width. The system does not count the stroke of the Vietnamese "đ" as an accent.
     public static func fold(_ s: String) -> String {
         s.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
             .replacingOccurrences(of: "đ", with: "d")
