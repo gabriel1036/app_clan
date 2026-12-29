@@ -211,7 +211,7 @@ Bảng dưới cho biết cặp chức năng nào được thử ở đâu. Ô "
 
 | Mã | Ưu tiên | Cách | Bước | Mong đợi |
 |---|---|---|---|---|
-| I-01 | P0 | M | Hai cặp trong một nhóm: `a1`+B và `a2`+D; đóng `a1` từ menu icon | B dùng cả khung; cặp `a2`+D không đổi |
+| I-01 | P0 | M | Hai cặp trong một nhóm: `a1`+B và `a2`+D; đóng `a1` từ menu icon, một lần khi đang dùng B và một lần khi đang dùng `a1`; làm lại khi A có thêm cửa sổ ngoài nhóm | B dùng cả khung và nhận bàn phím, nhóm không nhảy sang `a2`; `a2` không còn nằm sau B; cặp `a2`+D không đổi; cửa sổ ngoài nhóm đứng yên |
 | I-02 | P0 | M | Có cặp đang hiện, đổi danh sách trái ↔ trên 5 lần | Cặp giữ tỉ lệ, khung ngoài không lệch |
 | I-03 | P1 | M | Cặp A+B ở nhóm 1, thêm B vào nhóm 2 | Nhóm 1 còn A dùng cả khung, không còn thanh chia; B ở nhóm 2 |
 | I-04 | P0 | M | Cặp A+B, A bật tự thêm; mở cửa sổ mới của A khi đang ở cặp | Có icon mới; cặp cũ không bị tách, không đổi tên icon |
@@ -238,7 +238,7 @@ Bảng dưới cho biết cặp chức năng nào được thử ở đâu. Ô "
 |---|---|---|---|---|
 | S-01 | P0 | M | Bấm ngẫu nhiên các icon 10 lần mỗi giây trong 60 giây | Không treo; dừng lại thì icon cuối cùng được bấm là app đang hiện |
 | S-02 | P0 | M | Buộc thoát (`kill -9`) app đang hiện, rồi app đang ẩn | Danh sách còn dùng được, icon còn, bấm lại thì app mở lại |
-| S-03 | P0 | M | Cho một app trong nhóm đứng hình (`kill -STOP`), chuyển qua nó 5 lần, rồi `kill -CONT` | Danh sách và các app khác vẫn dùng được trong lúc đó |
+| S-03 | P0 | M | Cho một app trong nhóm đứng hình (`kill -STOP`), chuyển qua nó 5 lần, rồi `kill -CONT` | Danh sách và các app khác vẫn dùng được trong lúc đó; từ app đứng hình chuyển sang app khác mất không quá 2 giây; sau `kill -CONT` chọn lại thì app đó hiện đúng khung |
 | S-04 | P0 | M | Đóng cửa sổ, thoát app, bỏ icon **đúng lúc** đang kéo nhóm, kéo thanh chia hoặc kéo icon | Thao tác kéo dừng gọn, không còn vạch hay ảnh kéo mắc lại |
 | S-05 | P0 | M | Mở hộp thoại đổi tên hoặc xoá nhóm rồi chuyển app bằng phím tắt | Hộp thoại luôn thấy được, danh sách vẫn bấm được, App Clan vẫn thoát được |
 | S-06 | P1 | M | Tên icon và tên nhóm: 1000 ký tự, emoji, xuống dòng, chữ Ả Rập | Hiện cắt gọn, không vỡ khung |

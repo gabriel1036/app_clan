@@ -232,3 +232,27 @@ public struct Fitting {
         (first, second) = Split.cut(both, first: a - limits.0.spare, second: b - limits.1.spare, stacked)
     }
 }
+
+/// What follows when the app of the active one of two members turns to another of its windows, or loses the one shown.
+public enum Turn: Equatable {
+    /// The user went to this other icon's window.
+    case select(String)
+    /// The user went to the other one of the two.
+    case toMate
+    /// The window is about to go; not decided yet.
+    case wait
+    /// The active one is gone, the other one has the whole place.
+    case goOn
+    /// Nothing about another icon.
+    case none
+
+    /// `owner`: whose window the app has turned to. `closed`: the icon whose window was closed from the list. Its app
+    /// then turns to its next window by itself, which is not the user's choice. `isClosing`: it has been told to, and
+    /// has not answered. It may ask something first and stay.
+    public init(to owner: String?, active: String, mate: String, isGone: Bool, closed: String?, isClosing: Bool) {
+        guard let owner, owner != active else { self = .none; return }
+        if owner == mate { self = isGone ? .goOn : .toMate }
+        else if closed == active, isGone || isClosing { self = isGone ? .goOn : .wait }
+        else { self = .select(owner) }
+    }
+}

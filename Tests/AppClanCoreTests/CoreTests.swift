@@ -1017,4 +1017,45 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(pair.starts(to: 3), [0, 4, 1, 2])
         XCTAssertEqual([0.4, 0.6, 1.4, 1.6, 2.9, 3.1].map { pair.place(at: $0) }, [0, 1, 1, 2, 2, 3])
     }
+
+    /// Two windows of one app, each in a pair of its own, and one of them is closed from the list.
+    func testClosingOneOfTwoPairsDoesNotTurnToTheOther() {
+        func turn(_ owner: String?, gone: Bool, closing: String?, asks: Bool = false) -> Turn {
+            Turn(to: owner, active: "a", mate: "x", isGone: gone, closed: closing, isClosing: closing != nil && !asks)
+        }
+        // The app turns to its next window before the closed one is gone.
+        XCTAssertEqual(turn("b", gone: false, closing: "a"), .wait)
+        XCTAssertEqual(turn("b", gone: true, closing: "a"), .goOn)
+        // It asks about unsaved work: the user may leave it open and go to the other one, or close it after all.
+        XCTAssertEqual(turn("b", gone: false, closing: "a", asks: true), .select("b"))
+        XCTAssertEqual(turn("b", gone: true, closing: "a", asks: true), .goOn)
+        // The user went there, or closed the window in the app itself.
+        XCTAssertEqual(turn("b", gone: false, closing: nil), .select("b"))
+        XCTAssertEqual(turn("b", gone: true, closing: nil), .select("b"))
+        XCTAssertEqual(turn("b", gone: false, closing: "c"), .select("b"))
+        // The other one of the two is of the same app.
+        XCTAssertEqual(turn("x", gone: false, closing: nil), .toMate)
+        XCTAssertEqual(turn("x", gone: true, closing: "a"), .goOn)
+        XCTAssertEqual(turn("a", gone: false, closing: nil), .none)
+        XCTAssertEqual(turn(nil, gone: true, closing: "a"), .none) // a window without an icon
+    }
+
+    func testFrozenAppIsNotAskedOnceTheUserHasGoneOn() {
+        let u = Unresponsive()
+        u.leave([1, 2])
+        XCTAssertFalse(u.skips(1)) // answers so far
+        u.note(1, failed: true, after: 0.01) // it has quit, say
+        XCTAssertFalse(u.skips(1))
+        u.note(1, failed: true, after: 1)
+        XCTAssertTrue(u.skips(1))
+        XCTAssertFalse(u.skips(2))
+        u.lift() // the next one has its turn
+        XCTAssertFalse(u.skips(1))
+        u.leave([1])
+        XCTAssertTrue(u.skips(1)) // still silent
+        u.note(1, failed: false, after: 0.9) // slow, but it answers
+        XCTAssertFalse(u.skips(1))
+        u.note(3, failed: true, after: 1)
+        XCTAssertFalse(u.skips(3)) // the user is waiting for that one
+    }
 }

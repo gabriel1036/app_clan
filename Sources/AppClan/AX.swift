@@ -1,4 +1,5 @@
 import AppKit
+import AppClanCore
 import ApplicationServices
 
 /// Thin wrapper over the Accessibility API. Only window geometry, window titles and Dock badges are read;
@@ -28,9 +29,21 @@ enum AX {
         return e
     }
 
+    /// Apps that do not answer, see there.
+    static let unresponsive = Unresponsive()
+    /// Every question to another app goes through here.
+    private static func ask(_ e: AXUIElement, _ question: () -> AXError) -> AXError {
+        var pid: pid_t = 0
+        AXUIElementGetPid(e, &pid)
+        guard !unresponsive.skips(pid) else { return .cannotComplete }
+        let began = Date(), result = question()
+        unresponsive.note(pid, failed: result == .cannotComplete, after: Date().timeIntervalSince(began))
+        return result
+    }
+
     static func get(_ e: AXUIElement, _ attr: String) -> CFTypeRef? {
         var v: CFTypeRef?
-        return AXUIElementCopyAttributeValue(e, attr as CFString, &v) == .success ? v : nil
+        return ask(e) { AXUIElementCopyAttributeValue(e, attr as CFString, &v) } == .success ? v : nil
     }
 
     static func element(_ e: AXUIElement, _ attr: String) -> AXUIElement? {
@@ -39,7 +52,11 @@ enum AX {
     }
 
     static func set(_ e: AXUIElement, _ attr: String, _ v: CFTypeRef) {
-        AXUIElementSetAttributeValue(e, attr as CFString, v)
+        _ = ask(e) { AXUIElementSetAttributeValue(e, attr as CFString, v) }
+    }
+
+    static func perform(_ e: AXUIElement, _ action: String) {
+        _ = ask(e) { AXUIElementPerformAction(e, action as CFString) }
     }
 
     /// The app's main standard window. Apps with custom-drawn windows may not report one as
@@ -133,7 +150,7 @@ enum AX {
     /// The window was closed, as opposed to its app being too busy to answer.
     static func isGone(_ w: AXUIElement) -> Bool {
         var v: CFTypeRef?
-        return AXUIElementCopyAttributeValue(w, kAXRoleAttribute as CFString, &v) == .invalidUIElement
+        return ask(w) { AXUIElementCopyAttributeValue(w, kAXRoleAttribute as CFString, &v) } == .invalidUIElement
     }
 
     enum Closing { case closed, asks, noButton }
@@ -142,7 +159,7 @@ enum AX {
     static func close(_ w: AXUIElement, _ pid: pid_t) -> Closing {
         guard let button = element(w, kAXCloseButtonAttribute) else { return isGone(w) ? .closed : .noButton }
         let listed = isListed(w, pid)
-        AXUIElementPerformAction(button, kAXPressAction as CFString)
+        perform(button, kAXPressAction)
         for _ in 0..<12 {
             // An app too busy to answer has not closed it.
             let all = get(app(pid), kAXWindowsAttribute) as? [AXUIElement]
@@ -223,7 +240,7 @@ enum AX {
             byWindowLock.withLock { _ = byWindow.insert(pid) }
             makeKey(&process, number)
         }
-        AXUIElementPerformAction(w, kAXRaiseAction as CFString)
+        perform(w, kAXRaiseAction)
         set(w, kAXMainAttribute, kCFBooleanTrue)
         if alone, done || NSRunningApplication(processIdentifier: pid)?.activate(options: []) == true { return }
         set(app(pid), kAXFrontmostAttribute, kCFBooleanTrue)

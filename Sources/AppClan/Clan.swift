@@ -209,7 +209,7 @@ final class Clan: ObservableObject {
         tokens.append(nc.addObserver(forName: NSWorkspace.didHideApplicationNotification, object: nil, queue: .main) { [weak self] n in
             guard let self, self.mate != nil, let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                   let id = app.bundleIdentifier, self.isShownApp(id) else { return }
-            self.sync(app.processIdentifier)
+            self.sync()
         })
         // The member may have come into view on a desktop where the shell is not.
         tokens.append(nc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -426,7 +426,7 @@ final class Clan: ObservableObject {
         queue.async {
             Self.align([w], to: f)
             guard raises else { return }
-            AXUIElementPerformAction(shown, kAXRaiseAction as CFString)
+            AX.perform(shown, kAXRaiseAction)
             DispatchQueue.main.async { if gen == self.generation { self.restack() } }
         }
     }
@@ -473,19 +473,22 @@ final class Clan: ObservableObject {
 
     /// The icon whose window was last closed from the list.
     private var closedFromList: String?
+    /// It has been told to close, and neither has nor asks anything yet.
+    private var closing = false
 
     /// Closes the window of this icon and no other: the app goes on with the rest of them.
     func closeWindow(of id: String) {
         let own = id == activeID ? window : id == mate?.id ? mate?.window : bound[id] ?? expected[id]
         guard let m = member(id), let pid = app(id)?.processIdentifier, let w = own else { return }
         log.notice("closing a window of \(m.bundleID, privacy: .public)")
-        closedFromList = id
+        (closedFromList, closing) = (id, true)
         // On no queue of ours: an app that asks something may not answer until that is dealt with.
         DispatchQueue.global(qos: .userInitiated).async {
             let result = AX.close(w, pid)
             DispatchQueue.main.async {
+                if self.closedFromList == id { self.closing = false }
                 guard result != .closed else {
-                    if self.isShownApp(m.bundleID) { self.windowChanged(pid) }
+                    if self.isShownApp(m.bundleID) { self.windowChanged() }
                     return self.refreshWindows()
                 }
                 // What the app asks has to be seen, and some have the button only while the window can be seen.
@@ -547,12 +550,16 @@ final class Clan: ObservableObject {
         if closedIDs.contains(id), siblings(of: member).contains(where: { bound[$0.id] != nil }), let app = app(id), !app.isHidden {
             return lookAgain(for: member, app.processIdentifier)
         }
+        if id != closedFromList { closedFromList = nil } // that one may ask first and close later
         absent.remove(id)
         if id == mate?.id, pair?.other(than: id) != nil, !arranging { turnToMate(); return focusMember() }
         opening[member.bundleID] = nil
         let changes = activeID != id || !attached
         // Another window of the app already on show just comes to the front.
         let sameApp = attached && activeID.flatMap(self.member)?.bundleID == member.bundleID
+        // One of those shown so far may not answer: what is still waiting for it must not hold up this one.
+        let chosen = [id, state.pair(of: id)?.other(than: id)].compactMap { $0.flatMap(app)?.processIdentifier }
+        AX.unresponsive.leave(Set([activeID, mateID].compactMap { $0.flatMap(app)?.processIdentifier }).subtracting(chosen))
         deactivate()
         activeID = id
         // Without the permission the app would open wherever it likes, detached from the bar.
@@ -648,6 +655,7 @@ final class Clan: ObservableObject {
         let guess = !reopened || tries < 40
         let partner = partner(of: member.id).flatMap(seeker), alone = isOutside(member.id)
         queue.async {
+            AX.unresponsive.lift()
             let found = Self.pick(pid, own: own, title: title, name: member.name, taken: taken, several: several, guess: guess)
             guard let w = found else {
                 let live = several && taken.contains { !AX.isGone($0) }
@@ -720,7 +728,7 @@ final class Clan: ObservableObject {
                 }
                 self.observe(pid)
                 self.refreshWindows()
-                self.sync(pid) // some apps restore their own size right after being shown
+                self.sync() // some apps restore their own size right after being shown
                 if !full { self.awaitPartner() }
                 let ms = Int(Date().timeIntervalSince(started) * 1000)
                 self.log.notice("switched to \(member.bundleID, privacy: .public) in \(ms) ms, exact fit: \(actual == target), sized while hidden: \(concealed && !late), full screen: \(full)")
@@ -783,6 +791,7 @@ final class Clan: ObservableObject {
     private func isShown(_ w: AXUIElement, _ pid: pid_t, tries: Int = 40) -> Bool {
         for _ in 0..<tries {
             if let f = AX.frame(w), Self.windowNumber(pid: pid, frame: f) != nil { return true }
+            if AX.unresponsive.skips(pid) { return false }
             usleep(15_000)
         }
         return false
@@ -797,7 +806,7 @@ final class Clan: ObservableObject {
 
     private func watch(_ pid: pid_t) -> WindowObserver? {
         WindowObserver(pid: pid, titleChanged: side == .top ? { [weak self] in self?.titleChanged() } : nil) { [weak self] in
-            self?.windowChanged(pid)
+            self?.windowChanged()
         }
     }
 
@@ -1112,14 +1121,14 @@ final class Clan: ObservableObject {
         if isShownApp(id) {
             if let click, outside.contains(id), !onScreen.contains(where: { $0.number == click }) {
                 clickedOutside = true // until `sync` has read it from the app
-                return sync(app.processIdentifier)
+                return sync()
             }
             used?()
             if activeID.flatMap(member)?.bundleID != id { turnToMate() }
             restack()
             liftMate()
             awaitPartner()
-            return sync(app.processIdentifier) // perhaps with another of its windows in front
+            return sync() // perhaps with another of its windows in front
         }
         guard state.members(of: id).count > 1 || outside.contains(id) else { return select(first.id, covered: false) }
         let gen = generation, pid = app.processIdentifier, looks = outside.contains(id)
@@ -1257,7 +1266,7 @@ final class Clan: ObservableObject {
                 self.stackShell?([])
                 self.save()
                 // Whatever was put off meanwhile: the app may have opened a window.
-                if let id = self.activeID, let app = self.app(id) { self.sync(app.processIdentifier) }
+                self.sync()
             }
             return
         }
@@ -1352,7 +1361,7 @@ final class Clan: ObservableObject {
                 self.conceal(false)
                 self.settleSoon(after: 0.15) // the app has word of the user's move by then, see `Layout.agreed`
             }
-            if let id = self.activeID, let app = self.app(id) { self.sync(app.processIdentifier) }
+            self.sync()
         })
     }
 
@@ -1363,17 +1372,17 @@ final class Clan: ObservableObject {
     }
 
     /// The member window moved, changed size, or was replaced: by the user or by the app itself.
-    private func windowChanged(_ pid: pid_t) {
+    private func windowChanged() {
         guard follower == nil, !dragging else { return } // looks again when the button is up
         updateLevelSoon()
         if [activeID, mate?.id].contains(where: { $0.flatMap(member).map(addsWindows) ?? false }) { refreshWindows() } else { refreshSoon() }
         if Date() > ignoreUntil, NSEvent.pressedMouseButtons & 1 != 0 { userResized = true }
-        sync(pid)
+        sync()
     }
 
     /// Brings the shell in line with the member window. Notifications arrive faster than windows
     /// can be read, so there is one read at a time and one more after the last notification.
-    private func sync(_ pid: pid_t) {
+    private func sync() {
         guard attached, follower == nil, !dragging, !arranging else { return }
         let gen = generation, wait = ignoreUntil.timeIntervalSinceNow
         if wait > 0 {
@@ -1382,12 +1391,13 @@ final class Clan: ObservableObject {
             recheckPlanned = true
             DispatchQueue.main.asyncAfter(deadline: .now() + wait + 0.05) {
                 self.recheckPlanned = false
-                if gen == self.generation { self.sync(pid) }
-                else if self.attached, let id = self.activeID, let now = self.app(id) { self.sync(now.processIdentifier) }
+                self.sync()
             }
             return
         }
         guard !reading else { readAgain = true; return }
+        // Only now: the active one may have changed since this was asked for, as when one of two is closed.
+        guard let pid = activeID.flatMap(app)?.processIdentifier else { return }
         reading = true
         if let mate { return syncTwo(mate, gen) }
         let old = window, target = targetFrame
@@ -1409,7 +1419,7 @@ final class Clan: ObservableObject {
             let f = w.flatMap { replaced && other == nil && !full ? self.keepOnScreen($0, asked: target) : AX.frame($0) }
             DispatchQueue.main.async {
                 self.reading = false
-                defer { if self.readAgain { self.readAgain = false; if gen == self.generation { self.sync(pid) } } }
+                defer { if self.readAgain { self.readAgain = false; if gen == self.generation { self.sync() } } }
                 guard gen == self.generation, self.follower == nil, !self.dragging, Date() > self.ignoreUntil, !(replaced && self.isAway) else { return }
                 // The user went to another window that has its own icon, or closed this one.
                 let turned = self.lastMain != nil && main != self.lastMain
@@ -1619,10 +1629,10 @@ final class Clan: ObservableObject {
         bringToCurrentDesktop(me.window, me.pid, first ? f.first : f.second) // also waits until the window is on screen
         bringToCurrentDesktop(other.window, other.pid, first ? f.second : f.first)
         // Once the app is in front, the other one comes up right behind it. Within one app the last one wins.
-        if same { AXUIElementPerformAction(other.window, kAXRaiseAction as CFString) }
+        if same { AX.perform(other.window, kAXRaiseAction) }
         AX.bringToFront(me.window, me.pid, alone: alone)
         if !same {
-            AXUIElementPerformAction(other.window, kAXRaiseAction as CFString)
+            AX.perform(other.window, kAXRaiseAction)
             AX.set(other.window, kAXMainAttribute, kCFBooleanTrue)
         }
         let (a, b) = Self.lay(first ? me.window : other.window, first ? other.window : me.window, &f)
@@ -1652,7 +1662,7 @@ final class Clan: ObservableObject {
             self.mateObserver = same ? nil : self.watch(other.pid)
             self.observe(me.pid)
             self.refreshWindows()
-            self.sync(me.pid) // some apps restore their own size right after being shown
+            self.sync() // some apps restore their own size right after being shown
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             self.log.notice("switched to \(me.member.bundleID, privacy: .public) beside \(other.member.bundleID, privacy: .public) in \(ms) ms, exact fit: \(exact)")
         }
@@ -1699,12 +1709,18 @@ final class Clan: ObservableObject {
         mate = nil; mateObserver = nil; seen = nil; arranging = false; divided = false
         arrangements += 1
         absent.insert(id)
-        guard let w = window else { return }
+        // Its app may have more windows in the group, which lay behind it.
+        func putRestAway() {
+            guard let gone = member(id), !isShownApp(gone.bundleID), siblings(of: gone).contains(where: { bound[$0.id] != nil }),
+                  let app = app(id), !app.isHidden else { return }
+            putAway(app, gone.bundleID)
+        }
+        guard let w = window else { return putRestAway() }
         let gen = generation, target = targetFrame, from = windowFrame, behind = windowsBehind
         let next = handsOver ? activeID.flatMap(app)?.processIdentifier : nil, alone = activeID.map(isOutside) ?? false
         log.notice("the other window is gone, this one takes the whole place")
         windowFrame = target
-        guard !dragging else { return } // put in place when the group is dropped
+        guard !dragging else { return putRestAway() } // put in place when the group is dropped
         ignoreUntil = Date() + 1
         queue.async {
             if let next { AX.bringToFront(w, next, alone: alone) }
@@ -1720,6 +1736,7 @@ final class Clan: ObservableObject {
                 self.place(actual, animated: true)
                 self.restack()
                 self.conceal(false)
+                putRestAway() // not before the one that is left is in front and has the place
                 self.fitHiddenSoon()
             }
         }
@@ -1760,9 +1777,9 @@ final class Clan: ObservableObject {
         }
         if same { ignoreUntil = max(ignoreUntil, Date() + 0.3) }
         queue.async {
-            AXUIElementPerformAction(mate.window, kAXRaiseAction as CFString)
+            AX.perform(mate.window, kAXRaiseAction)
             if same {
-                AXUIElementPerformAction(w, kAXRaiseAction as CFString)
+                AX.perform(w, kAXRaiseAction)
                 AX.set(w, kAXMainAttribute, kCFBooleanTrue)
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -1790,7 +1807,7 @@ final class Clan: ObservableObject {
     /// Puts the two in place and lays the shell around them. `resized`: the whole group gets this size.
     /// `slides`: eases the active one there from wherever macOS has put it.
     private func arrange(in wanted: CGRect, resized: Bool = false, slides: Bool = false) {
-        guard let mate, let w = window, let pair, let pid = activeID.flatMap(app)?.processIdentifier else { return }
+        guard let mate, let w = window, let pair, activeID.flatMap(app) != nil else { return }
         let (wanted, room) = roomForTwo(wanted), mine = pair.first == activeID, behind = (windowsBehind, windowsBehindMate)
         var f = fitting(pair, in: wanted, room)
         arranging = true
@@ -1819,7 +1836,7 @@ final class Clan: ObservableObject {
                 self.conceal(false)
                 self.save()
                 self.fitHiddenSoon()
-                self.sync(pid) // an app may answer late
+                self.sync() // an app may answer late
                 self.log.notice("two windows at \(Int(a.width))x\(Int(a.height)) and \(Int(b.width))x\(Int(b.height)), place is \(Int(area.width))x\(Int(area.height))")
             }
         }
@@ -1905,7 +1922,7 @@ final class Clan: ObservableObject {
             let frames = (a.flatMap(AX.frame), b.flatMap(AX.frame))
             DispatchQueue.main.async {
                 self.reading = false
-                defer { if self.readAgain { self.readAgain = false; if gen == self.generation { self.sync(pids.0) } } }
+                defer { if self.readAgain { self.readAgain = false; if gen == self.generation { self.sync() } } }
                 guard gen == self.generation, count == self.arrangements, !self.arranging, self.follower == nil, !self.dragging,
                       Date() > self.ignoreUntil, self.mate?.id == it.id, !full, a == w && b == mate.window || !self.isAway else { return }
                 if hidden.0, hidden.1 { self.divided = false; return } // until one of them is back
@@ -1913,10 +1930,15 @@ final class Clan: ObservableObject {
                 let turned = self.lastMain != nil && main != self.lastMain
                 (self.lastMain, self.clickedOutside) = (main, false)
                 self.updateLevelSoon()
-                if turned || a == nil, NSWorkspace.shared.frontmostApplication?.processIdentifier == pids.0,
-                   let owner = self.bound.first(where: { $0.value == main })?.key, owner != me.id {
-                    guard owner == it.id else { return self.select(owner, covered: false) }
-                    if a != nil { self.turnToMate(); self.restack(); return self.liftMate() }
+                if turned || a == nil, NSWorkspace.shared.frontmostApplication?.processIdentifier == pids.0 {
+                    let owner = self.bound.first { $0.value == main }?.key
+                    switch Turn(to: owner, active: me.id, mate: it.id, isGone: a == nil, closed: self.closedFromList, isClosing: self.closing) {
+                    case .select(let id): return self.select(id, covered: false)
+                    case .toMate: self.turnToMate(); self.restack(); return self.liftMate()
+                    case .goOn: return self.goOn(without: me.id)
+                    case .wait: return self.refreshSoon() // `closeWindow` looks again once it is closed
+                    case .none: break
+                    }
                 }
                 guard let a else { return self.goOn(without: me.id) }
                 guard let b else { return self.goOn(without: it.id) }
@@ -1931,7 +1953,7 @@ final class Clan: ObservableObject {
                 }
                 guard let mine = frames.0, let its = frames.1 else { return } // too busy to answer
                 let first = self.pair?.first == me.id
-                self.look(at: (first ? mine : its, first ? its : mine), pids.0)
+                self.look(at: (first ? mine : its, first ? its : mine))
             }
         }
     }
@@ -1949,7 +1971,7 @@ final class Clan: ObservableObject {
     }
 
     /// Where the two are now, the left or upper one first. Something that moves them is waited for.
-    private func look(at now: (first: CGRect, second: CGRect), _ pid: pid_t) {
+    private func look(at now: (first: CGRect, second: CGRect)) {
         func near(_ a: CGRect, _ b: CGRect) -> Bool { abs(a.minX - b.minX) <= 1 && abs(a.minY - b.minY) <= 1 && abs(a.maxX - b.maxX) <= 1 && abs(a.maxY - b.maxY) <= 1 }
         let same = (near(now.first, rested.first), near(now.second, rested.second))
         if same.0, same.1 {
@@ -1960,7 +1982,7 @@ final class Clan: ObservableObject {
             (seen, seenSince) = (now, Date())
             divided = false
             let gen = generation
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.rest) { if gen == self.generation { self.sync(pid) } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.rest) { if gen == self.generation { self.sync() } }
             return
         }
         // Word of every step comes at once, so two looks in a row tell nothing.
@@ -2127,7 +2149,7 @@ final class Clan: ObservableObject {
         verifyShell?()
         checkStacking()
         updateLevel()
-        if let id = activeID, let app = app(id) { sync(app.processIdentifier) } // in case a notification was missed
+        sync() // in case a notification was missed
         refreshAccess()
         refreshWindows()
         guard canReadDock, !state.members.isEmpty else { return }
